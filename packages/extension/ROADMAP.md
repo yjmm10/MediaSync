@@ -27,7 +27,8 @@
 ### 工具链
 - [x] MCP Server（WebSocket 桥接，Claude Code 集成）
 - [x] CLI 工具（命令行同步）
-- [ ] Firefox / Edge 版本
+- [x] Firefox 版本（AMO 已上架）
+- [x] Edge 版本（[Edge 加载项](https://microsoftedge.microsoft.com/addons/detail/%E5%90%8C%E6%AD%A5%E6%B4%BE/eihocpkipfpppdkbhihgldhlecekkill) 已上架）
 
 ## 🌐 平台扩展
 

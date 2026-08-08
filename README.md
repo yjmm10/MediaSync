@@ -50,7 +50,11 @@
 
 [Firefox 附加组件：同步派](https://addons.mozilla.org/zh-CN/firefox/addon/%E5%90%8C%E6%AD%A5%E6%B4%BE/)
 
-### Chrome / Edge 等
+### Edge
+
+已上架 [Microsoft Edge 加载项：同步派](https://microsoftedge.microsoft.com/addons/detail/%E5%90%8C%E6%AD%A5%E6%B4%BE/eihocpkipfpppdkbhihgldhlecekkill)，可一键安装并自动更新。
+
+### Chrome 等
 
 Chrome 网上应用店链接后续补充。可从 [最新 Release](https://github.com/yjmm10/MediaSync/releases) 下载插件包解压后加载。
 
