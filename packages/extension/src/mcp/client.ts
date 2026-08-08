@@ -8,6 +8,7 @@ import {
 } from '../adapters'
 import { markdownToHtml } from '@mediasync/core'
 import { createLogger } from '../lib/logger'
+import { ensureExtractScripts } from '../lib/ensure-extract-scripts'
 import { performSync } from '../background/sync-service'
 
 const logger = createLogger('MCPClient')
@@ -379,22 +380,8 @@ class McpClient {
           const response = await chrome.tabs.sendMessage(tabId, { type: 'EXTRACT_ARTICLE' })
           return response?.article || null
         } catch {
-          // content script 未加载，尝试注入后重试
-          await chrome.scripting.executeScript({
-            target: { tabId },
-            files: ['reader.js', 'Readability.js'],
-          })
-          // 注入 extractor content script
-          const manifest = chrome.runtime.getManifest()
-          const extractorScript = manifest.content_scripts
-            ?.flatMap(cs => cs.js || [])
-            .find(js => js.includes('extractor'))
-          if (extractorScript) {
-            await chrome.scripting.executeScript({
-              target: { tabId },
-              files: [extractorScript],
-            })
-          }
+          // content script 未加载：静默注入后重试（不刷新页面）
+          await ensureExtractScripts(tabId)
           const response = await chrome.tabs.sendMessage(tabId, { type: 'EXTRACT_ARTICLE' })
           return response?.article || null
         }

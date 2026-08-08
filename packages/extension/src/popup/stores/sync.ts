@@ -23,6 +23,7 @@ import {
   clearWorkingArticle,
 } from '../../lib/local-md-cache'
 import { computeDocId } from '../../lib/history-doc'
+import { ensureExtractScripts } from '../../lib/ensure-extract-scripts'
 
 const logger = createLogger('SyncStore')
 
@@ -536,8 +537,8 @@ export const useSyncStore = create<SyncState>((set, get) => ({
         return
       }
 
-      // content script 未就绪/未注入时 sendMessage 会抛异常——刷新后 status=complete
-      // 也常早于脚本注入，故即使 complete 也做多次退避重试（避免必须重开侧栏）。
+      // content script 未就绪/未注入时 sendMessage 会抛异常。
+      // 长时间未刷新的标签、扩展重载后常见；失败后静默注入脚本（不刷新页面）再重试。
       const tryExtract = async (): Promise<{ article?: unknown } | undefined> => {
         try {
           return await chrome.tabs.sendMessage(tabId, { type: 'EXTRACT_ARTICLE' })
@@ -549,6 +550,7 @@ export const useSyncStore = create<SyncState>((set, get) => ({
 
       const retryDelaysMs = [0, 400, 800, 1200, 2000]
       let response: { article?: unknown } | undefined
+      let injected = false
       for (const delay of retryDelaysMs) {
         if (delay > 0) {
           await new Promise((r) => setTimeout(r, delay))
@@ -560,6 +562,18 @@ export const useSyncStore = create<SyncState>((set, get) => ({
         }
         response = await tryExtract()
         if (response !== undefined) break
+
+        // 首次失败后注入 reader + extractor，无需用户刷新页面
+        if (!injected) {
+          injected = true
+          try {
+            await ensureExtractScripts(tabId)
+            response = await tryExtract()
+            if (response !== undefined) break
+          } catch (e) {
+            logger.debug('ensureExtractScripts failed:', e)
+          }
+        }
       }
 
       if (response === undefined) {
