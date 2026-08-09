@@ -13,6 +13,7 @@ import { getCachedUpdateInfo, dismissUpdate, type UpdateCheckResult } from '../.
 import { loadMarkdownFromFiles } from '../../lib/local-markdown'
 import { pushLocalMdCache } from '../../lib/local-md-cache'
 import { enhancePreviewDom, renderMarkdownPreviewHtml } from '@/lib/markdown-preview'
+import { isContentScriptInjectable, openEditorAsExtensionTab } from '@/lib/editor-open'
 import 'katex/dist/katex.min.css'
 
 const logger = createLogger('HomeNew')
@@ -287,34 +288,51 @@ export function HomeNew() {
     }
   }
 
-  // 整页编辑/预览 overlay：正文走 storage，消息只传轻量元数据；不新开标签页
+  // 整页编辑/预览：可注入页用 overlay；chrome:// / about:blank 等回退扩展编辑器标签
   const openOverlay = async (mode: 'edit' | 'preview') => {
     if (!article) return
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
-    if (!tab?.id) {
-      showOverlayToast('无法获取当前标签页')
-      return
-    }
-    const url = tab.url || ''
-    if (!/^https?:/i.test(url)) {
-      showOverlayToast('请在普通网页上使用整页编辑/预览')
-      return
-    }
-    try {
-      await chrome.storage.local.set({
-        pendingEditorOpen: {
-          mode,
-          article: {
-            title: article.title,
-            html: articleToHtml(article),
-            markdown: article.markdown || '',
-            cover: article.cover,
-            summary: article.summary,
-            source: { url, platform: '' },
-          },
-          ts: Date.now(),
+    const url = tab?.url || ''
+
+    await chrome.storage.local.set({
+      pendingEditorOpen: {
+        mode,
+        article: {
+          title: article.title,
+          html: articleToHtml(article),
+          markdown: article.markdown || '',
+          cover: article.cover,
+          summary: article.summary,
+          source: { url, platform: '' },
         },
-      })
+        ts: Date.now(),
+      },
+    })
+
+    const markEditedAndMaybeClosePopup = () => {
+      useSyncStore.getState().updateArticle({ source: 'edited' })
+      if (!document.body.classList.contains('side-panel')) {
+        window.close()
+      }
+    }
+
+    const openAsTab = async () => {
+      try {
+        await openEditorAsExtensionTab()
+        markEditedAndMaybeClosePopup()
+        showOverlayToast('已在新标签打开编辑器')
+      } catch (e) {
+        logger.error('Failed to open editor tab:', e)
+        showOverlayToast('无法打开编辑器标签')
+      }
+    }
+
+    if (!tab?.id || !isContentScriptInjectable(url)) {
+      await openAsTab()
+      return
+    }
+
+    try {
       const response = await chrome.tabs.sendMessage(tab.id, {
         type: 'OPEN_EDITOR',
         mode,
@@ -323,20 +341,15 @@ export function HomeNew() {
         selectedPlatforms: mode === 'edit' ? selectedPlatforms : [],
       })
       if (!response?.success) {
-        showOverlayToast(response?.error || '无法打开整页，请刷新当前网页后重试')
+        logger.debug('Overlay open failed, fallback to editor tab:', response?.error)
+        await openAsTab()
         return
       }
-      if (mode === 'edit' || mode === 'preview') {
-        // 打开即视为可能改稿；关闭时 storage 会回写正文并标 edited
-        useSyncStore.getState().updateArticle({ source: 'edited' })
-      }
-      if (!document.body.classList.contains('side-panel')) {
-        window.close()
-      }
+      markEditedAndMaybeClosePopup()
     } catch (e) {
-      // content script 未就绪/未注入（预期情况），降为 debug
-      logger.debug('Failed to open overlay:', e)
-      showOverlayToast('无法打开整页，请刷新当前网页后重试')
+      // content script 未就绪/未注入 → 回退扩展标签
+      logger.debug('Failed to open overlay, fallback to editor tab:', e)
+      await openAsTab()
     }
   }
 

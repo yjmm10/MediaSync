@@ -7,6 +7,9 @@ import { serializeMarkdownWithTitle } from '@/lib/article-meta'
 
 const logger = createLogger('Editor')
 
+/** 顶层标签（非 content-script iframe） */
+const isTopLevel = typeof window !== 'undefined' && window.parent === window
+
 interface EditorArticle {
   title: string
   content: string
@@ -15,6 +18,7 @@ interface EditorArticle {
   summary?: string
   url?: string
   extractor?: string
+  html?: string
 }
 
 type EditorMode = 'edit' | 'preview'
@@ -22,7 +26,7 @@ type EditorMode = 'edit' | 'preview'
 /** 把文章内容统一成 markdown 源码（供分屏编辑） */
 function toMarkdownSource(article: EditorArticle): string {
   if (article.markdown) return article.markdown
-  const content = article.content || ''
+  const content = article.content || article.html || ''
   if (/<[a-z][\s\S]*>/i.test(content)) return htmlToMarkdownNative(content)
   return content
 }
@@ -39,35 +43,110 @@ function buildPayload(title: string, mdText: string, cover?: string, summary?: s
   }
 }
 
+function applyArticleData(
+  art: EditorArticle,
+  mode: EditorMode | undefined,
+  setters: {
+    setArticle: (a: EditorArticle) => void
+    setTitle: (t: string) => void
+    setMdText: (m: string) => void
+    setMode: (m: EditorMode) => void
+    lastPushedRef: { current: string | null }
+    skipLiveRef: { current: boolean }
+  },
+) {
+  const md = toMarkdownSource(art)
+  const t = art.title || ''
+  setters.setArticle(art)
+  setters.setTitle(t)
+  setters.setMdText(md)
+  setters.lastPushedRef.current = `${t}\0${md}`
+  setters.skipLiveRef.current = true
+  setters.setMode(mode === 'preview' ? 'preview' : 'edit')
+}
+
+async function pushToSidepanel(article: ReturnType<typeof buildPayload>) {
+  await chrome.storage.local.set({ pendingEditedArticle: article }).catch(() => {})
+  chrome.runtime.sendMessage({
+    type: 'EDITOR_ARTICLE_SAVED',
+    article,
+  }).catch(() => {})
+}
+
+async function closeTopLevelTab() {
+  window.close()
+  try {
+    const tab = await chrome.tabs.getCurrent()
+    if (tab?.id != null) {
+      await chrome.tabs.remove(tab.id)
+    }
+  } catch {
+    // ignore
+  }
+}
+
 /**
- * 整页编辑/预览 overlay：预览与编辑均可改稿；改动防抖回写侧栏，同步在侧栏完成。
+ * 整页编辑/预览：iframe overlay 或独立扩展标签；改动防抖回写侧栏。
  */
 export function EditorApp() {
   const [article, setArticle] = useState<EditorArticle | null>(null)
   const [mode, setMode] = useState<EditorMode>('edit')
   const [mdText, setMdText] = useState('')
   const [title, setTitle] = useState('')
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'empty'>('loading')
   const lastPushedRef = useRef<string | null>(null)
   const skipLiveRef = useRef(true)
 
   useEffect(() => {
+    if (isTopLevel) {
+      let cancelled = false
+      chrome.storage.local.get('pendingEditorOpen').then(async (r) => {
+        if (cancelled) return
+        const payload = r.pendingEditorOpen as {
+          article?: EditorArticle
+          mode?: EditorMode
+        } | undefined
+        await chrome.storage.local.remove('pendingEditorOpen').catch(() => {})
+        if (!payload?.article) {
+          setLoadState('empty')
+          return
+        }
+        const art = payload.article
+        // storage 里可能是 html 字段为主
+        const normalized: EditorArticle = {
+          ...art,
+          content: art.content || art.html || art.markdown || '',
+        }
+        applyArticleData(normalized, payload.mode, {
+          setArticle,
+          setTitle,
+          setMdText,
+          setMode,
+          lastPushedRef,
+          skipLiveRef,
+        })
+        setLoadState('ready')
+      }).catch((e) => {
+        logger.error('Failed to load pendingEditorOpen:', e)
+        if (!cancelled) setLoadState('empty')
+      })
+      return () => { cancelled = true }
+    }
+
     const handleMessage = (event: MessageEvent) => {
       try {
         const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data
         if (data.type === 'ARTICLE_DATA') {
           const art = data.article as EditorArticle
-          const md = toMarkdownSource(art)
-          const t = art.title || ''
-          setArticle(art)
-          setTitle(t)
-          setMdText(md)
-          lastPushedRef.current = `${t}\0${md}`
-          skipLiveRef.current = true
-          if (data.mode === 'preview') {
-            setMode('preview')
-          } else {
-            setMode('edit')
-          }
+          applyArticleData(art, data.mode, {
+            setArticle,
+            setTitle,
+            setMdText,
+            setMode,
+            lastPushedRef,
+            skipLiveRef,
+          })
+          setLoadState('ready')
         }
       } catch (e) {
         logger.error('Failed to parse message:', e)
@@ -91,10 +170,15 @@ export function EditorApp() {
     }
     const timer = window.setTimeout(() => {
       lastPushedRef.current = key
-      window.parent.postMessage(JSON.stringify({
-        type: 'EDITOR_CONTENT_LIVE',
-        article: buildPayload(title, mdText, article.cover, article.summary),
-      }), '*')
+      const payload = buildPayload(title, mdText, article.cover, article.summary)
+      if (isTopLevel) {
+        pushToSidepanel(payload).catch(() => {})
+      } else {
+        window.parent.postMessage(JSON.stringify({
+          type: 'EDITOR_CONTENT_LIVE',
+          article: payload,
+        }), '*')
+      }
     }, 350)
     return () => window.clearTimeout(timer)
   }, [article, title, mdText])
@@ -102,16 +186,28 @@ export function EditorApp() {
   const handleSave = useCallback(() => {
     if (!article) return
     lastPushedRef.current = `${title}\0${mdText}`
-    window.parent.postMessage(JSON.stringify({
-      type: 'EDITOR_CONTENT_LIVE',
-      article: buildPayload(title, mdText, article.cover, article.summary),
-    }), '*')
+    const payload = buildPayload(title, mdText, article.cover, article.summary)
+    if (isTopLevel) {
+      pushToSidepanel(payload).catch(() => {})
+    } else {
+      window.parent.postMessage(JSON.stringify({
+        type: 'EDITOR_CONTENT_LIVE',
+        article: payload,
+      }), '*')
+    }
   }, [article, title, mdText])
 
   const handleClose = useCallback(() => {
+    const payload = buildPayload(title, mdText, article?.cover, article?.summary)
+    if (isTopLevel) {
+      pushToSidepanel(payload)
+        .catch(() => {})
+        .finally(() => { closeTopLevelTab().catch(() => {}) })
+      return
+    }
     window.parent.postMessage(JSON.stringify({
       type: 'CLOSE_EDITOR',
-      article: buildPayload(title, mdText, article?.cover, article?.summary),
+      article: payload,
     }), '*')
   }, [article, title, mdText])
 
@@ -146,6 +242,23 @@ export function EditorApp() {
       }
     }
   }, [title, mdText])
+
+  if (loadState === 'empty') {
+    return (
+      <div className="h-screen flex items-center justify-center bg-gray-50">
+        <div className="text-center space-y-3">
+          <p className="text-gray-500">没有可编辑内容</p>
+          <button
+            type="button"
+            onClick={() => { closeTopLevelTab().catch(() => {}) }}
+            className="px-3 py-1.5 text-sm rounded-md bg-gray-200 hover:bg-gray-300 text-gray-700"
+          >
+            关闭
+          </button>
+        </div>
+      </div>
+    )
+  }
 
   if (!article) {
     return (
