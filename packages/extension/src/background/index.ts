@@ -1232,17 +1232,22 @@ chrome.runtime.onInstalled.addListener(async details => {
     recordInstallTimestamp().catch(() => {})
   }
 
-  // 升级时打开 changelog 页面
+  // 升级时打开 changelog 页面（可用设置关闭，避免开发重载反复弹出）
   if (details.reason === 'update') {
     const previousVersion = details.previousVersion || '0.0.0'
     const currentVersion = chrome.runtime.getManifest().version
+    const { openChangelogOnUpdate } = await chrome.storage.local.get('openChangelogOnUpdate')
+    const shouldOpenChangelog = openChangelogOnUpdate !== false
 
     // 重要版本升级时显示更新日志
     const showChangelogVersions = ['2.0.8', '2.0.9', '2.0.10', '2.1.0', '2.1.1', '2.1.2', '2.1.3', '2.1.4', '3.0.0', '3.0.1', '3.1.0', '3.1.1', '3.2.0', '3.2.1', '3.3.0']
     if (
-      showChangelogVersions.includes(currentVersion) ||
-      (previousVersion.startsWith('1.') && currentVersion.startsWith('2.')) ||
-      (previousVersion.startsWith('2.') && currentVersion.startsWith('3.'))
+      shouldOpenChangelog &&
+      (
+        showChangelogVersions.includes(currentVersion) ||
+        (previousVersion.startsWith('1.') && currentVersion.startsWith('2.')) ||
+        (previousVersion.startsWith('2.') && currentVersion.startsWith('3.'))
+      )
     ) {
       chrome.tabs.create({
         url: 'https://yjmm10.github.io/MediaSync/#changelog',

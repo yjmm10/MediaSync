@@ -117,6 +117,7 @@ export function SettingsPage() {
   const [mcpStatus, setMcpStatus] = useState<McpStatus>({ enabled: false, connected: false })
   const [loading, setLoading] = useState(false)
   const [floatingButtonEnabled, setFloatingButtonEnabled] = useState(false)
+  const [openChangelogOnUpdate, setOpenChangelogOnUpdate] = useState(true)
   /** null = 尚未从 storage 读回，避免默认 true 造成「开→关」闪烁 */
   const [realtimeDetect, setRealtimeDetect] = useState<boolean | null>(null)
   const [tabAuthAutoIds, setTabAuthAutoIdsState] = useState<string[]>([])
@@ -156,6 +157,10 @@ export function SettingsPage() {
 
     chrome.storage.local.get('floatingButtonEnabled', (result) => {
       setFloatingButtonEnabled(result.floatingButtonEnabled ?? false)
+    })
+
+    chrome.storage.local.get('openChangelogOnUpdate', (result) => {
+      setOpenChangelogOnUpdate(result.openChangelogOnUpdate !== false)
     })
 
     chrome.storage.local.get('realtimeDetect', (result) => {
@@ -239,6 +244,12 @@ export function SettingsPage() {
     const next = !floatingButtonEnabled
     setFloatingButtonEnabled(next)
     chrome.storage.local.set({ floatingButtonEnabled: next })
+  }
+
+  const toggleOpenChangelogOnUpdate = () => {
+    const next = !openChangelogOnUpdate
+    setOpenChangelogOnUpdate(next)
+    chrome.storage.local.set({ openChangelogOnUpdate: next })
   }
 
   const toggleRealtimeDetect = () => {
@@ -344,6 +355,13 @@ export function SettingsPage() {
               desc="网页右下角快捷同步"
             >
               <Toggle on={floatingButtonEnabled} onClick={toggleFloatingButton} />
+            </SettingRow>
+
+            <SettingRow
+              title="更新后打开更新说明"
+              desc="扩展更新或开发者重载时自动打开更新日志页；可关闭以免打扰"
+            >
+              <Toggle on={openChangelogOnUpdate} onClick={toggleOpenChangelogOnUpdate} />
             </SettingRow>
 
             <SettingRow
