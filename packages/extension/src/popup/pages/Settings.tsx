@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Plug, PlugZap, ChevronDown } from 'lucide-react'
+import { Plug, PlugZap, ChevronDown, GripVertical } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { SubPageHeader } from '../components/SubPageHeader'
 import { UserPlatformGroupsSection } from '../components/UserPlatformGroupsSection'
@@ -18,10 +18,10 @@ import {
   setLocalMdCacheLimit,
 } from '../../lib/local-md-cache'
 import {
-  DEFAULT_LOCAL_MD_TITLE_SOURCE,
-  type LocalMdTitleSource,
-  getLocalMdTitleSource,
-  setLocalMdTitleSource,
+  DEFAULT_LOCAL_MD_TITLE_ORDER,
+  type LocalMdTitleKey,
+  getLocalMdTitleOrder,
+  setLocalMdTitleOrder,
 } from '../../lib/local-markdown'
 import {
   DEFAULT_SYNC_MESSAGE_SIZE_THRESHOLD_MB,
@@ -49,6 +49,12 @@ const SETTINGS_TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: 'platform', label: '平台' },
   { id: 'advanced', label: '高级' },
 ]
+
+const TITLE_SOURCE_LABELS: Record<LocalMdTitleKey, string> = {
+  h1: '一级标题',
+  frontmatter: 'front matter',
+  filename: '文件名',
+}
 
 /** 统一开关滑块：避免圆点错位 */
 function Toggle({
@@ -118,8 +124,11 @@ export function SettingsPage() {
   const [localMdCacheLimit, setLocalMdCacheLimitState] = useState(DEFAULT_LOCAL_MD_CACHE_LIMIT)
   const [localMdCacheBytes, setLocalMdCacheBytes] = useState(0)
   const [cacheClearHint, setCacheClearHint] = useState<string | null>(null)
-  const [localMdTitleSource, setLocalMdTitleSourceState] =
-    useState<LocalMdTitleSource>(DEFAULT_LOCAL_MD_TITLE_SOURCE)
+  const [localMdTitleOrder, setLocalMdTitleOrderState] = useState<LocalMdTitleKey[]>([
+    ...DEFAULT_LOCAL_MD_TITLE_ORDER,
+  ])
+  const titleDragFrom = useRef<number | null>(null)
+  const [titleDragOver, setTitleDragOver] = useState<number | null>(null)
   const [syncMsgThresholdMb, setSyncMsgThresholdMbState] = useState(
     DEFAULT_SYNC_MESSAGE_SIZE_THRESHOLD_MB,
   )
@@ -167,7 +176,7 @@ export function SettingsPage() {
     })
 
     getLocalMdCacheLimit().then(setLocalMdCacheLimitState)
-    getLocalMdTitleSource().then(setLocalMdTitleSourceState)
+    getLocalMdTitleOrder().then(setLocalMdTitleOrderState)
     getSyncMessageSizeThresholdMb().then(setSyncMsgThresholdMbState)
     refreshLocalMdCacheBytes()
   }, [])
@@ -272,10 +281,21 @@ export function SettingsPage() {
     setTimeout(() => setCacheClearHint(null), 2000)
   }
 
-  const handleTitleSourceChange = (value: string) => {
-    const next = value as LocalMdTitleSource
-    setLocalMdTitleSourceState(next)
-    setLocalMdTitleSource(next).then(setLocalMdTitleSourceState)
+  const persistTitleOrder = (next: LocalMdTitleKey[]) => {
+    setLocalMdTitleOrderState(next)
+    setLocalMdTitleOrder(next).then(setLocalMdTitleOrderState)
+  }
+
+  const handleTitleReorder = (from: number, to: number) => {
+    if (from === to || from < 0 || to < 0) return
+    const next = [...localMdTitleOrder]
+    const [item] = next.splice(from, 1)
+    next.splice(to, 0, item)
+    persistTitleOrder(next)
+  }
+
+  const handleTitleOrderReset = () => {
+    persistTitleOrder([...DEFAULT_LOCAL_MD_TITLE_ORDER])
   }
 
   const handleSyncThresholdChange = (value: string) => {
@@ -482,21 +502,55 @@ export function SettingsPage() {
               <h3 className="text-xs font-semibold text-muted-foreground px-0.5">本地导入</h3>
 
               <div className="card-soft p-3 space-y-2">
-                <div className="min-w-0">
-                  <p className="text-sm font-medium">标题来源</p>
-                  <p className="text-xs text-muted-foreground mt-0.5">
-                    默认：一级标题 → 文件名
-                  </p>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium">标题来源</p>
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      拖拽调整顺序，从上到下优先
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleTitleOrderReset}
+                    className="flex-shrink-0 text-xs text-primary hover:underline"
+                  >
+                    恢复默认
+                  </button>
                 </div>
-                <select
-                  value={localMdTitleSource}
-                  onChange={(e) => handleTitleSourceChange(e.target.value)}
-                  className="input-soft"
-                >
-                  <option value="auto">自动（一级标题 → 文件名）</option>
-                  <option value="h1">优先一级标题</option>
-                  <option value="filename">优先文件名</option>
-                </select>
+                <ul className="space-y-1">
+                  {localMdTitleOrder.map((key, index) => (
+                    <li
+                      key={key}
+                      draggable
+                      onDragStart={() => {
+                        titleDragFrom.current = index
+                        setTitleDragOver(null)
+                      }}
+                      onDragEnter={() => setTitleDragOver(index)}
+                      onDragOver={(e) => e.preventDefault()}
+                      onDrop={() => {
+                        const from = titleDragFrom.current
+                        if (from != null) handleTitleReorder(from, index)
+                        titleDragFrom.current = null
+                        setTitleDragOver(null)
+                      }}
+                      onDragEnd={() => {
+                        titleDragFrom.current = null
+                        setTitleDragOver(null)
+                      }}
+                      className={cn(
+                        'flex items-center gap-2 rounded-md border border-border/60 bg-background px-2 py-1.5 text-sm cursor-grab active:cursor-grabbing',
+                        titleDragOver === index && 'border-primary/50 bg-primary/5',
+                      )}
+                    >
+                      <GripVertical className="w-3.5 h-3.5 text-muted-foreground/50 flex-shrink-0" />
+                      <span className="text-xs text-muted-foreground tabular-nums w-4">
+                        {index + 1}
+                      </span>
+                      <span className="min-w-0 truncate">{TITLE_SOURCE_LABELS[key]}</span>
+                    </li>
+                  ))}
+                </ul>
               </div>
 
               <div className="card-soft p-3 space-y-2">

@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { parseMarkdown } from '../src/lib/local-markdown'
+import {
+  normalizeLocalMdTitleOrder,
+  parseMarkdown,
+} from '../src/lib/local-markdown'
 import {
   extractFrontmatterTitle,
   serializeMarkdownWithTitle,
@@ -18,37 +21,76 @@ category: Frontend
 body text
 `
 
-describe('parseMarkdown title source', () => {
-  it('auto prefers H1 over filename', () => {
-    const r = parseMarkdown(SAMPLE, 'file-name', { titleSource: 'auto' })
+describe('normalizeLocalMdTitleOrder', () => {
+  it('keeps a complete permutation', () => {
+    expect(normalizeLocalMdTitleOrder(['filename', 'frontmatter', 'h1'])).toEqual([
+      'filename',
+      'frontmatter',
+      'h1',
+    ])
+  })
+
+  it('maps legacy frontmatter enum', () => {
+    expect(normalizeLocalMdTitleOrder('frontmatter')).toEqual([
+      'frontmatter',
+      'h1',
+      'filename',
+    ])
+  })
+
+  it('maps legacy filename enum', () => {
+    expect(normalizeLocalMdTitleOrder('filename')).toEqual([
+      'filename',
+      'h1',
+      'frontmatter',
+    ])
+  })
+
+  it('falls back for auto/h1/invalid', () => {
+    expect(normalizeLocalMdTitleOrder('auto')).toEqual(['h1', 'frontmatter', 'filename'])
+    expect(normalizeLocalMdTitleOrder('h1')).toEqual(['h1', 'frontmatter', 'filename'])
+    expect(normalizeLocalMdTitleOrder(['h1'])).toEqual(['h1', 'frontmatter', 'filename'])
+    expect(normalizeLocalMdTitleOrder(null)).toEqual(['h1', 'frontmatter', 'filename'])
+  })
+})
+
+describe('parseMarkdown title order', () => {
+  it('default prefers H1 over frontmatter', () => {
+    const r = parseMarkdown(SAMPLE, 'file-name')
     expect(r.title).toBe('From H1')
     expect(r.body).toBe('body text')
     expect(r.cover).toBe('./c.png')
     expect(r.summary).toBe('A short blurb')
   })
 
-  it('filename preference uses file name', () => {
-    const r = parseMarkdown(SAMPLE, 'file-name', { titleSource: 'filename' })
+  it('respects frontmatter-first order', () => {
+    const r = parseMarkdown(SAMPLE, 'file-name', {
+      titleOrder: ['frontmatter', 'h1', 'filename'],
+    })
+    expect(r.title).toBe('From FM')
+    expect(r.body).toContain('# From H1')
+  })
+
+  it('respects filename-first order', () => {
+    const r = parseMarkdown(SAMPLE, 'file-name', {
+      titleOrder: ['filename', 'h1', 'frontmatter'],
+    })
     expect(r.title).toBe('file-name')
     expect(r.body).toContain('# From H1')
   })
 
-  it('falls back when preferred source missing', () => {
+  it('falls back to frontmatter when H1 missing', () => {
+    const md = `---\ntitle: Only FM\n---\n\nonly body\n`
+    const r = parseMarkdown(md, 'only-file')
+    expect(r.title).toBe('Only FM')
+  })
+
+  it('falls back along the order when preferred source missing', () => {
     const md = `---\nfoo: 1\n---\n\nonly body\n`
-    const r = parseMarkdown(md, 'only-file', { titleSource: 'h1' })
-    expect(r.title).toBe('only-file')
-  })
-
-  it('defaults to auto when unset', () => {
-    const r = parseMarkdown(SAMPLE, 'file-name')
-    expect(r.title).toBe('From H1')
-  })
-
-  it('normalizes unknown titleSource to auto (h1 first)', () => {
-    const r = parseMarkdown(SAMPLE, 'file-name', {
-      titleSource: 'frontmatter' as unknown as 'auto',
+    const r = parseMarkdown(md, 'only-file', {
+      titleOrder: ['h1', 'frontmatter', 'filename'],
     })
-    expect(r.title).toBe('From H1')
+    expect(r.title).toBe('only-file')
   })
 })
 

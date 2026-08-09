@@ -153,51 +153,51 @@ export function findMarkdownFiles(files: File[]): File[] {
   return files.filter(f => MARKDOWN_EXTS.has(extOf(f.name)))
 }
 
-/** 本地 MD 标题来源偏好（未设置 / auto = 默认链） */
-export type LocalMdTitleSource = 'auto' | 'h1' | 'filename'
+/** 本地 MD 标题来源键（可拖拽排序） */
+export type LocalMdTitleKey = 'h1' | 'frontmatter' | 'filename'
 
+/** 标题候选顺序（从上到下优先）；storage key 沿用 localMdTitleSource */
 export const LOCAL_MD_TITLE_SOURCE_KEY = 'localMdTitleSource'
-export const DEFAULT_LOCAL_MD_TITLE_SOURCE: LocalMdTitleSource = 'auto'
-
-const TITLE_SOURCE_VALUES: readonly LocalMdTitleSource[] = [
-  'auto',
+export const DEFAULT_LOCAL_MD_TITLE_ORDER: readonly LocalMdTitleKey[] = [
   'h1',
+  'frontmatter',
   'filename',
 ] as const
 
-export function normalizeLocalMdTitleSource(raw: unknown): LocalMdTitleSource {
-  if (typeof raw === 'string' && (TITLE_SOURCE_VALUES as readonly string[]).includes(raw)) {
-    return raw as LocalMdTitleSource
+const TITLE_KEYS = new Set<string>(DEFAULT_LOCAL_MD_TITLE_ORDER)
+
+function isCompleteTitleOrder(raw: unknown): raw is LocalMdTitleKey[] {
+  if (!Array.isArray(raw) || raw.length !== DEFAULT_LOCAL_MD_TITLE_ORDER.length) return false
+  const seen = new Set<string>()
+  for (const item of raw) {
+    if (typeof item !== 'string' || !TITLE_KEYS.has(item) || seen.has(item)) return false
+    seen.add(item)
   }
-  return DEFAULT_LOCAL_MD_TITLE_SOURCE
+  return seen.size === DEFAULT_LOCAL_MD_TITLE_ORDER.length
 }
 
-export async function getLocalMdTitleSource(): Promise<LocalMdTitleSource> {
+/** 归一化标题顺序；兼容旧版单选枚举 */
+export function normalizeLocalMdTitleOrder(raw: unknown): LocalMdTitleKey[] {
+  if (isCompleteTitleOrder(raw)) return [...raw]
+  if (raw === 'frontmatter') return ['frontmatter', 'h1', 'filename']
+  if (raw === 'filename') return ['filename', 'h1', 'frontmatter']
+  // 'auto' | 'h1' | 非法 → 默认
+  return [...DEFAULT_LOCAL_MD_TITLE_ORDER]
+}
+
+export async function getLocalMdTitleOrder(): Promise<LocalMdTitleKey[]> {
   try {
     const result = await chrome.storage.local.get(LOCAL_MD_TITLE_SOURCE_KEY)
-    return normalizeLocalMdTitleSource(result[LOCAL_MD_TITLE_SOURCE_KEY])
+    return normalizeLocalMdTitleOrder(result[LOCAL_MD_TITLE_SOURCE_KEY])
   } catch {
-    return DEFAULT_LOCAL_MD_TITLE_SOURCE
+    return [...DEFAULT_LOCAL_MD_TITLE_ORDER]
   }
 }
 
-export async function setLocalMdTitleSource(source: LocalMdTitleSource): Promise<LocalMdTitleSource> {
-  const next = normalizeLocalMdTitleSource(source)
+export async function setLocalMdTitleOrder(order: LocalMdTitleKey[]): Promise<LocalMdTitleKey[]> {
+  const next = normalizeLocalMdTitleOrder(order)
   await chrome.storage.local.set({ [LOCAL_MD_TITLE_SOURCE_KEY]: next })
   return next
-}
-
-/** 各偏好下的候选顺序：优先所选，缺失再走剩余兜底 */
-function titleCandidateOrder(source: LocalMdTitleSource): Array<'h1' | 'filename'> {
-  switch (source) {
-    case 'h1':
-      return ['h1', 'filename']
-    case 'filename':
-      return ['filename', 'h1']
-    case 'auto':
-    default:
-      return ['h1', 'filename']
-  }
 }
 
 /** 从 Markdown 文本提取标题与正文（剥离 front matter；若标题取自一级标题则去掉该行） */
@@ -209,8 +209,8 @@ export interface ParsedMarkdown {
 }
 
 export interface ParseMarkdownOptions {
-  /** 标题来源偏好；默认 auto */
-  titleSource?: LocalMdTitleSource
+  /** 标题候选顺序（从上到下优先）；默认 h1 → frontmatter → filename */
+  titleOrder?: LocalMdTitleKey[]
 }
 
 export function parseMarkdown(
@@ -218,21 +218,22 @@ export function parseMarkdown(
   fallbackTitle: string,
   options?: ParseMarkdownOptions
 ): ParsedMarkdown {
-  const titleSource = normalizeLocalMdTitleSource(options?.titleSource)
+  const titleOrder = normalizeLocalMdTitleOrder(options?.titleOrder)
   const stripped = stripYamlFrontmatter(content)
   let body = stripped.body
 
   const h1Match = body.match(/^#\s+(.+)$/m)
   const h1Title = h1Match?.[1]?.trim() || null
 
-  const candidates: Record<'h1' | 'filename', string | null> = {
+  const candidates: Record<LocalMdTitleKey, string | null> = {
     h1: h1Title,
+    frontmatter: stripped.title?.trim() || null,
     filename: fallbackTitle.trim() || null,
   }
 
   let title: string | null = null
-  let used: 'h1' | 'filename' | null = null
-  for (const key of titleCandidateOrder(titleSource)) {
+  let used: LocalMdTitleKey | null = null
+  for (const key of titleOrder) {
     const value = candidates[key]
     if (value) {
       title = value
@@ -441,8 +442,8 @@ export async function loadMarkdownFromFiles(
   }
 
   const raw = await mdFile.text()
-  const titleSource = await getLocalMdTitleSource()
-  const parsed = parseMarkdown(raw, basenameWithoutExt(mdFile.name), { titleSource })
+  const titleOrder = await getLocalMdTitleOrder()
+  const parsed = parseMarkdown(raw, basenameWithoutExt(mdFile.name), { titleOrder })
 
   // Markdown 文件所在目录（基于 webkitRelativePath）
   const relPath = (mdFile as RelativeFile).webkitRelativePath || mdFile.name
