@@ -214,7 +214,7 @@ export function HomeNew() {
 
   const loadAllPlatforms = async () => {
     try {
-      // 打开 UI：cookie 平台可刷新；会开标签鉴权的平台不会因 forceRefresh 开标签真检
+      // 打开 UI：cookie 平台可刷新；未勾选自动检测的开标签平台 TTL 内用缓存、不真检
       const response = await chrome.runtime.sendMessage({ type: 'CHECK_ALL_AUTH', payload: { forceRefresh: true } })
       const mapped: DialogPlatform[] = (response.platforms || []).map((p: any) => ({
         id: p.id, name: p.name, icon: p.icon,

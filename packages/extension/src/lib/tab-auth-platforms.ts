@@ -8,9 +8,9 @@ export const TAB_AUTH_PLATFORM_ID_LIST = [
   'qiehao',
   'volcengine',
   'baidu-developer',
-  'tencentcloud',
+  // qianfan：与 9a908c6 一致，不在开标签列表（SW + 已开标签）
+  // tencentcloud / modelscope：SW 鉴权可用，不在此列表
   'aliyun-developer',
-  'modelscope',
   'v2ex',
 ] as const
 

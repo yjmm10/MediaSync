@@ -31,8 +31,8 @@ import {
   setSyncMessageSizeThresholdMb,
 } from '../../lib/sync-message-threshold'
 import {
-  getTabAuthAutoDetect,
-  setTabAuthAutoDetect,
+  getTabAuthAutoDetectIds,
+  setTabAuthAutoDetectIds,
 } from '../../lib/tab-auth-auto-detect'
 
 interface McpStatus {
@@ -113,8 +113,8 @@ export function SettingsPage() {
   const [floatingButtonEnabled, setFloatingButtonEnabled] = useState(false)
   /** null = 尚未从 storage 读回，避免默认 true 造成「开→关」闪烁 */
   const [realtimeDetect, setRealtimeDetect] = useState<boolean | null>(null)
-  const [tabAuthAutoDetect, setTabAuthAutoDetectState] = useState(false)
-  const [tabAuthNames, setTabAuthNames] = useState<string[]>([])
+  const [tabAuthAutoIds, setTabAuthAutoIdsState] = useState<string[]>([])
+  const [tabAuthOptions, setTabAuthOptions] = useState<Array<{ id: string; name: string }>>([])
   const [localMdCacheLimit, setLocalMdCacheLimitState] = useState(DEFAULT_LOCAL_MD_CACHE_LIMIT)
   const [localMdCacheBytes, setLocalMdCacheBytes] = useState(0)
   const [cacheClearHint, setCacheClearHint] = useState<string | null>(null)
@@ -153,14 +153,17 @@ export function SettingsPage() {
       setRealtimeDetect(result.realtimeDetect ?? true)
     })
 
-    getTabAuthAutoDetect().then(setTabAuthAutoDetectState)
+    getTabAuthAutoDetectIds().then(setTabAuthAutoIdsState)
 
     initAdapters().then(() => {
-      const ids = new Set(getTabAuthPlatformIds())
-      const names = getAllPlatformMetas()
-        .filter(m => ids.has(m.id))
-        .map(m => m.name)
-      setTabAuthNames(names)
+      const idSet = new Set(getTabAuthPlatformIds())
+      const options = getAllPlatformMetas()
+        .filter(m => idSet.has(m.id))
+        .map(m => ({ id: m.id, name: m.name }))
+      // 保持与 TAB_AUTH 列表顺序一致
+      const order = getTabAuthPlatformIds()
+      options.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id))
+      setTabAuthOptions(options)
     })
 
     getLocalMdCacheLimit().then(setLocalMdCacheLimitState)
@@ -236,10 +239,13 @@ export function SettingsPage() {
     chrome.storage.local.set({ realtimeDetect: next })
   }
 
-  const toggleTabAuthAutoDetect = () => {
-    const next = !tabAuthAutoDetect
-    setTabAuthAutoDetectState(next)
-    setTabAuthAutoDetect(next)
+  const toggleTabAuthAutoId = (platformId: string) => {
+    const set = new Set(tabAuthAutoIds)
+    if (set.has(platformId)) set.delete(platformId)
+    else set.add(platformId)
+    const next = getTabAuthPlatformIds().filter(id => set.has(id))
+    setTabAuthAutoIdsState(next)
+    setTabAuthAutoDetectIds(next).catch(() => {})
   }
 
   const handleCacheLimitChange = (value: string) => {
@@ -331,16 +337,36 @@ export function SettingsPage() {
               />
             </SettingRow>
 
-            <SettingRow
-              title="开标签平台自动检测"
-              desc={
-                tabAuthNames.length > 0
-                  ? `默认关闭。开启后全量刷新也可能为这些平台新建标签：${tabAuthNames.join('、')}`
-                  : '默认关闭。开启后全量/TTL 刷新也可能为需页面鉴权的平台新建标签'
-              }
-            >
-              <Toggle on={tabAuthAutoDetect} onClick={toggleTabAuthAutoDetect} />
-            </SettingRow>
+            <div className="card-soft p-3 space-y-2">
+              <div className="min-w-0">
+                <p className="text-sm font-medium">开标签平台登录态自动检测</p>
+                <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
+                  仅列出仍需开标签做登录检测的平台（已改 SW 检测的不会出现）。勾选后全量/TTL 刷新可能新建检测标签；未勾选则 TTL 内沿用上次登录态，过期需手动重检。默认全不选。与上方「实时检测文章」无关。
+                </p>
+              </div>
+              {tabAuthOptions.length === 0 ? (
+                <p className="text-xs text-muted-foreground">暂无需要开标签鉴权的平台</p>
+              ) : (
+                <ul className="space-y-1.5 pt-0.5">
+                  {tabAuthOptions.map(opt => {
+                    const checked = tabAuthAutoIds.includes(opt.id)
+                    return (
+                      <li key={opt.id}>
+                        <label className="flex items-center gap-2 text-sm cursor-pointer select-none rounded-md px-1 py-0.5 hover:bg-muted/60">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleTabAuthAutoId(opt.id)}
+                            className="h-3.5 w-3.5 rounded border-border text-primary focus:ring-primary/40"
+                          />
+                          <span className="truncate">{opt.name}</span>
+                        </label>
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </div>
 
             <div className="card-soft p-3 space-y-2">
               <div className="flex items-center justify-between gap-3">

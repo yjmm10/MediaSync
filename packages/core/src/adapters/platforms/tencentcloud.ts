@@ -2,7 +2,7 @@
  * 腾讯云开发者社区适配器
  * https://cloud.tencent.com/developer/article/write-new
  *
- * - 登录检测：对齐 doocs/cose — GET /developer/creator 解析 HTML
+ * - 登录检测：POST /developer/api/user/session（SW 优先）；失败再拉 creator HTML；不自动开页
  * - 草稿：POST /developer/api/article/addArticleDraft（Markdown 用 <!--markdown--> 包裹）
  * - 外链图：POST /developer/api/tools/save-http-image（本版本支持）
  * - 本地图（data URI / COS）：本版本暂不支持，正文中会剥离
@@ -16,20 +16,20 @@ const logger = createLogger('TencentCloud')
 
 const BASE = 'https://cloud.tencent.com'
 const API = `${BASE}/developer/api`
+const SESSION_URL = `${API}/user/session`
 const WRITE_NEW_URL = `${BASE}/developer/article/write-new`
-/** 任意云社区页均可复用（加速 ensurePageTab） */
+/** 任意云社区页均可复用（发布路径 / 已开标签） */
 const PAGE_URL_PATTERN = '*://cloud.tencent.com/*'
-/** COSE 同源：用创作中心页 HTML 判定登录，而非 sync-login-status */
+/** 回退：创作中心页 HTML 判定登录 */
 const CREATOR_URL = `${BASE}/developer/creator`
+const AUTH_REFERER = `${BASE}/developer/`
 
 /** SW fetch 常丢 SameSite Cookie，需从这些 domain 收集后经 DNR 注入 */
 const COOKIE_DOMAINS = ['cloud.tencent.com', 'tencent.com']
 const SESSION_COOKIE = 'qcommunity_session'
 /** 仅注入与登录相关的 Cookie，避免 tencent.com 全量 Cookie 撑爆 DNR */
 const COOKIE_NAME_ALLOW =
-  /^(qcommunity_|qcloud_|qcmain|uin|skey|tinyid|loginType|refreshSession|ewpUid|intl|lastLoginIdentity)/i
-/** 页面探测须短于扩展 AUTH_CHECK_TIMEOUT，避免整次 checkAuth 被掐死 */
-const PAGE_LOGIN_PROBE_MS = 8_000
+  /^(qcommunity_|qcloud_|qcmain|uin|skey|tinyid|loginType|refreshSession|ewpUid|intl|lastLoginIdentity|nick)/i
 
 const SKIP_IMAGE_HOSTS = [
   'developer.qcloudimg.com',
@@ -126,6 +126,60 @@ export function splitTagParams(
 }
 
 /**
+ * 从 POST /developer/api/user/session 响应对齐登录态（字段放宽）。
+ */
+export function authFromSessionJson(raw: unknown): AuthResult | null {
+  if (!raw || typeof raw !== 'object') return null
+  const data = raw as Record<string, unknown>
+  const code = data.code ?? data.retcode ?? data.retCode ?? data.status
+  if (typeof code === 'number' && code !== 0) return null
+  if (typeof code === 'string' && code !== '0' && code.toLowerCase() !== 'ok') return null
+
+  const nested =
+    (data.data && typeof data.data === 'object' ? (data.data as Record<string, unknown>) : null) ||
+    (data.result && typeof data.result === 'object' ? (data.result as Record<string, unknown>) : null) ||
+    (data.user && typeof data.user === 'object' ? (data.user as Record<string, unknown>) : null) ||
+    data
+
+  const isLogin = nested.isLogin ?? nested.login ?? nested.is_login ?? data.isLogin
+  if (isLogin === false || isLogin === 0 || isLogin === 'false') return null
+
+  const userId = String(
+    nested.userId ??
+      nested.user_id ??
+      nested.uid ??
+      nested.id ??
+      nested.UserId ??
+      '',
+  ).trim()
+  const username = String(
+    nested.nickName ??
+      nested.nickname ??
+      nested.nick ??
+      nested.userName ??
+      nested.name ??
+      nested.displayName ??
+      '',
+  ).trim()
+  const avatar = String(nested.avatarUrl ?? nested.avatar ?? nested.headUrl ?? '').trim()
+
+  // session 成功但字段极简：有登录 cookie 场景下 code=0 也算通过
+  if (!userId && !username) {
+    if (code === 0 || code === '0' || nested.session || nested.token) {
+      return { isAuthenticated: true, username: '' }
+    }
+    return null
+  }
+
+  return {
+    isAuthenticated: true,
+    userId: userId || undefined,
+    username: username || undefined,
+    avatar: avatar || undefined,
+  }
+}
+
+/**
  * 对齐 doocs/cose `detectTencentCloudUser`：
  * GET /developer/creator，用 HTML + 最终 URL 判定登录态。
  */
@@ -211,11 +265,14 @@ export class TencentCloudAdapter extends PipelineAdapter {
   }
 
   /** 动态注入 Cookie/Origin/Referer，resourceTypes 含 other（SW fetch） */
-  private async withCommunitySession<T>(fn: () => Promise<T>): Promise<T> {
+  private async withCommunitySession<T>(
+    fn: () => Promise<T>,
+    referer: string = WRITE_NEW_URL,
+  ): Promise<T> {
     const cookieHeader = await this.collectCookieHeader()
     const apiHeaders: Record<string, string> = {
       Origin: BASE,
-      Referer: WRITE_NEW_URL,
+      Referer: referer,
     }
     if (cookieHeader) {
       apiHeaders.Cookie = cookieHeader
@@ -223,7 +280,7 @@ export class TencentCloudAdapter extends PipelineAdapter {
 
     const rules = [
       {
-        // 覆盖创作中心页 + API（登录探测会 GET /developer/creator）
+        // 覆盖创作中心页 + API
         urlFilter: '*://cloud.tencent.com/developer/*',
         headers: apiHeaders,
         resourceTypes: ['xmlhttprequest', 'other'],
@@ -241,7 +298,35 @@ export class TencentCloudAdapter extends PipelineAdapter {
     return this.withHeaderRules(rules, fn)
   }
 
-  /** SW：带 Cookie 注入拉取创作中心 HTML（对齐 COSE） */
+  /** SW：POST /developer/api/user/session（对齐浏览器空 body） */
+  private async detectAuthViaSession(): Promise<AuthResult | null> {
+    return this.withCommunitySession(async () => {
+      const res = await this.runtime.fetch(SESSION_URL, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          Accept: '*/*',
+          'Content-Type': 'application/json',
+        },
+        body: '',
+      })
+      const text = await res.text()
+      let json: unknown
+      try {
+        json = JSON.parse(text)
+      } catch {
+        logger.info('SW user/session non-JSON:', text.substring(0, 120))
+        return null
+      }
+      const auth = authFromSessionJson(json)
+      if (!auth) {
+        logger.info('SW user/session no usable user:', text.substring(0, 160))
+      }
+      return auth
+    }, AUTH_REFERER)
+  }
+
+  /** SW：带 Cookie 注入拉取创作中心 HTML（回退） */
   private async detectAuthViaCreatorPage(): Promise<AuthResult | null> {
     return this.withCommunitySession(async () => {
       const res = await this.runtime.fetch(CREATOR_URL, {
@@ -249,97 +334,133 @@ export class TencentCloudAdapter extends PipelineAdapter {
         credentials: 'include',
         headers: {
           Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-          Referer: `${BASE}/developer`,
+          Referer: AUTH_REFERER,
         },
         redirect: 'follow',
       })
       const html = await res.text()
       const finalUrl = res.url || CREATOR_URL
       return authFromCreatorHtml(html, finalUrl)
-    })
+    }, AUTH_REFERER)
   }
 
-  /** 页面上下文：同源 fetch 创作中心（第一方 Cookie） */
-  private async detectAuthViaPageContext(): Promise<AuthResult | null> {
-    if (!this.runtime.tabs) return null
+  /** 仅复用已打开云社区标签拉 session / creator（不 create） */
+  private async detectAuthViaExistingTab(): Promise<AuthResult | null> {
+    if (!this.runtime.tabs?.query || !this.runtime.tabs.executeScript) return null
+    const tabs = await this.runtime.tabs.query([
+      '*://cloud.tencent.com/developer/*',
+      '*://cloud.tencent.com/*',
+    ])
+    const tabId = tabs.find((t) => t.id !== undefined)?.id
+    if (tabId === undefined) return null
 
-    const probe = this.runOnPageTab(PAGE_URL_PATTERN, CREATOR_URL, async (tabId) => {
-      const result = await this.runtime.tabs!.executeScript(
+    try {
+      const pageResult = await this.runtime.tabs.executeScript(
         tabId,
-        async (url: string, timeoutMs: number) => {
+        async (sessionUrl: string, creatorUrl: string) => {
           try {
-            const controller = new AbortController()
-            const timeoutId = setTimeout(() => controller.abort(), timeoutMs)
-            const response = await fetch(url, {
-              method: 'GET',
+            const res = await fetch(sessionUrl, {
+              method: 'POST',
               credentials: 'include',
-              signal: controller.signal,
+              headers: { Accept: '*/*', 'Content-Type': 'application/json' },
+              body: '',
             })
-            clearTimeout(timeoutId)
-            const html = await response.text()
-            return { ok: true as const, html, finalUrl: response.url || url }
-          } catch (error) {
-            return {
-              ok: false as const,
-              error: (error as Error)?.message || String(error),
+            const text = await res.text()
+            return { kind: 'session' as const, text }
+          } catch {
+            try {
+              const res = await fetch(creatorUrl, { method: 'GET', credentials: 'include' })
+              const html = await res.text()
+              return { kind: 'creator' as const, text: html, finalUrl: res.url || creatorUrl }
+            } catch (error) {
+              return {
+                kind: 'error' as const,
+                text: '',
+                error: (error as Error)?.message || String(error),
+              }
             }
           }
         },
-        [CREATOR_URL, PAGE_LOGIN_PROBE_MS - 500]
+        [SESSION_URL, CREATOR_URL],
       )
-      return result
-    })
-
-    const raced = await Promise.race([
-      probe,
-      this.delay(PAGE_LOGIN_PROBE_MS).then(() => {
-        throw new Error(`页面登录探测超时（${PAGE_LOGIN_PROBE_MS / 1000}s）`)
-      }),
-    ])
-
-    if (!raced || !('ok' in raced) || !raced.ok) {
-      throw new Error(
-        raced && 'error' in raced ? String(raced.error) : '页面登录探测失败'
-      )
+      const result = pageResult as {
+        kind?: string
+        text?: string
+        finalUrl?: string
+        error?: string
+      } | null
+      if (result?.error || !result?.text) return null
+      if (result.kind === 'session') {
+        try {
+          return authFromSessionJson(JSON.parse(result.text))
+        } catch {
+          return null
+        }
+      }
+      if (result.kind === 'creator') {
+        return authFromCreatorHtml(result.text, result.finalUrl || CREATOR_URL)
+      }
+      return null
+    } catch (error) {
+      logger.debug('existing-tab auth failed:', error)
+      return null
     }
-    return authFromCreatorHtml(raced.html, raced.finalUrl)
   }
 
   async checkAuth(): Promise<AuthResult> {
     try {
       const cookieHeader = await this.collectCookieHeader()
 
-      // 主路径：对齐 COSE tabContextFetch — 在云社区页 MAIN world 拉创作中心（SameSite Cookie 可靠）
       try {
-        const fromPage = await this.detectAuthViaPageContext()
-        if (fromPage) return fromPage
+        const fromSession = await this.detectAuthViaSession()
+        if (fromSession) {
+          logger.info('checkAuth ok via sw-api session')
+          return { ...fromSession, detectMethod: 'sw-api' }
+        }
       } catch (error) {
-        logger.debug('creator page context detect failed:', error)
+        logger.info('SW user/session failed:', (error as Error).message)
       }
 
-      // 回退：SW + DNR Cookie 注入后再拉创作中心 HTML（对齐 COSE detectTencentCloudUser）
       try {
         const fromCreator = await this.detectAuthViaCreatorPage()
-        if (fromCreator) return fromCreator
+        if (fromCreator) {
+          logger.info('checkAuth ok via sw-api creator-html')
+          return { ...fromCreator, detectMethod: 'sw-api' }
+        }
       } catch (error) {
-        logger.debug('creator page SW detect failed:', error)
+        logger.info('SW creator HTML failed:', (error as Error).message)
+      }
+
+      try {
+        const fromTab = await this.detectAuthViaExistingTab()
+        if (fromTab) {
+          logger.info('checkAuth ok via existing-tab')
+          return { ...fromTab, detectMethod: 'existing-tab' }
+        }
+      } catch (error) {
+        logger.debug('existing-tab login probe failed:', error)
       }
 
       if (cookieHeader.includes(`${SESSION_COOKIE}=`)) {
         return {
           isAuthenticated: false,
-          error: '会话 Cookie 存在但创作中心未识别登录，请打开并刷新 https://cloud.tencent.com/developer/creator 后重试',
+          detectMethod: 'none',
+          error:
+            '会话 Cookie 存在但未识别；可打开 https://cloud.tencent.com/developer/creator 后重新检测（不会自动开页）',
         }
       }
       return {
         isAuthenticated: false,
+        detectMethod: 'none',
         error: '未登录腾讯云开发者社区，请先打开并登录 https://cloud.tencent.com/developer/creator',
       }
     } catch (error) {
       logger.debug('checkAuth failed:', error)
-      return { isAuthenticated: false, error: (error as Error).message }
-    } finally {
-      await this.releaseEphemeralTabs()
+      return {
+        isAuthenticated: false,
+        detectMethod: 'none',
+        error: (error as Error).message,
+      }
     }
   }
 
@@ -366,10 +487,10 @@ export class TencentCloudAdapter extends PipelineAdapter {
 
   // ============ 管道钩子 ============
 
-  /** 1. 鉴权：页面上下文 + SW 探测（对齐原 publish 的 detectAuth 级联） */
+  /** 1. 鉴权：SW session / creator HTML（不开页） */
   protected async authorize(_ctx: PublishContext): Promise<void> {
     const authed =
-      (await this.detectAuthViaPageContext().catch(() => null)) ||
+      (await this.detectAuthViaSession().catch(() => null)) ||
       (await this.detectAuthViaCreatorPage().catch(() => null))
     if (!authed) {
       throw new Error(

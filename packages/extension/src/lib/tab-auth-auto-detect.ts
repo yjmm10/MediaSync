@@ -1,21 +1,58 @@
 /**
- * 会开标签鉴权的平台：是否允许在全量/TTL 刷新时自动 checkAuth（可能新建标签）
- * 默认关闭：仅手动「重新检测」真检。
+ * 会开标签鉴权的平台：哪些 ID 允许在全量/TTL 刷新时自动 checkAuth（可能新建标签）。
+ * 默认全不选；仅手动「重新检测」始终真检。
  */
 
-export const TAB_AUTH_AUTO_DETECT_KEY = 'tabAuthAutoDetect'
-export const DEFAULT_TAB_AUTH_AUTO_DETECT = false
+import { getTabAuthPlatformIds } from './tab-auth-platforms'
 
-export async function getTabAuthAutoDetect(): Promise<boolean> {
+export const TAB_AUTH_AUTO_DETECT_KEY = 'tabAuthAutoDetect'
+
+/** 默认：全部关闭（不自动开标签真检） */
+export const DEFAULT_TAB_AUTH_AUTO_DETECT_IDS: string[] = []
+
+function filterValidIds(ids: string[]): string[] {
+  const allowed = new Set(getTabAuthPlatformIds())
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const id of ids) {
+    if (!allowed.has(id) || seen.has(id)) continue
+    seen.add(id)
+    out.push(id)
+  }
+  return out
+}
+
+/**
+ * 读取允许自动开标签真检的平台 ID。
+ * 兼容旧布尔：true → 全部开标签平台；false → []。
+ */
+export async function getTabAuthAutoDetectIds(): Promise<string[]> {
   try {
     const storage = await chrome.storage.local.get(TAB_AUTH_AUTO_DETECT_KEY)
     const v = storage[TAB_AUTH_AUTO_DETECT_KEY]
-    return typeof v === 'boolean' ? v : DEFAULT_TAB_AUTH_AUTO_DETECT
+
+    if (typeof v === 'boolean') {
+      const migrated = v ? filterValidIds(getTabAuthPlatformIds()) : []
+      await chrome.storage.local.set({ [TAB_AUTH_AUTO_DETECT_KEY]: migrated })
+      return migrated
+    }
+
+    if (Array.isArray(v)) {
+      const filtered = filterValidIds(v.filter((x): x is string => typeof x === 'string'))
+      if (filtered.length !== v.length) {
+        await chrome.storage.local.set({ [TAB_AUTH_AUTO_DETECT_KEY]: filtered })
+      }
+      return filtered
+    }
+
+    return [...DEFAULT_TAB_AUTH_AUTO_DETECT_IDS]
   } catch {
-    return DEFAULT_TAB_AUTH_AUTO_DETECT
+    return [...DEFAULT_TAB_AUTH_AUTO_DETECT_IDS]
   }
 }
 
-export async function setTabAuthAutoDetect(enabled: boolean): Promise<void> {
-  await chrome.storage.local.set({ [TAB_AUTH_AUTO_DETECT_KEY]: enabled })
+export async function setTabAuthAutoDetectIds(ids: string[]): Promise<string[]> {
+  const next = filterValidIds(ids)
+  await chrome.storage.local.set({ [TAB_AUTH_AUTO_DETECT_KEY]: next })
+  return next
 }

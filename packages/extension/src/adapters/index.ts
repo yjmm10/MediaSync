@@ -9,7 +9,7 @@ import {
   type Article,
   type SyncResult,
 } from '@mediasync/core'
-import { getTabAuthAutoDetect } from '../lib/tab-auth-auto-detect'
+import { getTabAuthAutoDetectIds } from '../lib/tab-auth-auto-detect'
 import {
   getTabAuthPlatformIds as listTabAuthPlatformIds,
   isTabAuthPlatform,
@@ -145,9 +145,7 @@ const TAB_AUTH_MODE_BY_ID: Record<string, AuthMode> = {
   qiehao: 'page-context',
   volcengine: 'hybrid',
   'baidu-developer': 'hybrid',
-  tencentcloud: 'hybrid',
   'aliyun-developer': 'hybrid',
-  modelscope: 'hybrid',
   v2ex: 'hybrid',
 }
 
@@ -255,7 +253,7 @@ export function getTabAuthPlatformIds(): string[] {
 }
 
 /**
- * 依赖打开标签进行鉴权的平台：默认不自动真检；设置开启「开标签自动检测」后可走全量/TTL。
+ * 依赖打开标签进行鉴权的平台：默认不自动真检；设置中勾选的平台可在全量/TTL 时真检。
  * 仅单平台手动 CHECK_AUTH（checkPlatformAuth）时始终允许真检。
  * ID 列表见 lib/tab-auth-platforms.ts（与 UI「重检」入口共用）。
  */
@@ -284,6 +282,22 @@ function withTimeout<T>(promise: Promise<T>, ms: number, errorMessage: string): 
 /**
  * 检查平台登录状态（强制实时检测，并更新认证缓存）
  */
+function logAuthDetect(
+  platformId: string,
+  opts: {
+    detectMethod?: string
+    isAuthenticated: boolean
+    source: 'live' | 'cache' | 'skipped'
+    error?: string
+  },
+) {
+  const method = opts.detectMethod || (opts.source === 'cache' ? 'cache' : 'unspecified')
+  logger.info(
+    `[auth-detect] ${platformId} method=${method} source=${opts.source} ok=${opts.isAuthenticated}` +
+      (opts.error ? ` error=${opts.error}` : ''),
+  )
+}
+
 export async function checkPlatformAuth(platformId: string) {
   const adapter = await getAdapter(platformId)
   if (!adapter) {
@@ -295,6 +309,12 @@ export async function checkPlatformAuth(platformId: string) {
       AUTH_CHECK_TIMEOUT,
       `认证检查超时（${AUTH_CHECK_TIMEOUT / 1000}秒）`
     )
+    logAuthDetect(platformId, {
+      detectMethod: auth.detectMethod,
+      isAuthenticated: auth.isAuthenticated,
+      source: 'live',
+      error: auth.error,
+    })
     const cache = await getCachedAuth()
     cache[platformId] = {
       isAuthenticated: auth.isAuthenticated,
@@ -307,6 +327,12 @@ export async function checkPlatformAuth(platformId: string) {
     return auth
   } catch (error) {
     const message = (error as Error).message
+    logAuthDetect(platformId, {
+      detectMethod: 'error',
+      isAuthenticated: false,
+      source: 'live',
+      error: message,
+    })
     const cache = await getCachedAuth()
     cache[platformId] = {
       isAuthenticated: false,
@@ -366,25 +392,31 @@ export async function checkAllPlatformsAuth(forceRefresh = false) {
   const now = Date.now()
   const results: Array<PlatformMeta & { isAuthenticated: boolean; username?: string; error?: string }> = []
   const needsCheck: PlatformMeta[] = [] // 需要实际检查的平台
-  const tabAuthAutoDetect = await getTabAuthAutoDetect()
+  const tabAuthAutoIds = new Set(await getTabAuthAutoDetectIds())
 
-  logger.debug(' Checking auth for platforms:', metas.map(m => m.id), forceRefresh ? '(force refresh)' : '', tabAuthAutoDetect ? '(tab-auth auto on)' : '')
+  logger.debug(
+    ' Checking auth for platforms:',
+    metas.map(m => m.id),
+    forceRefresh ? '(force refresh)' : '',
+    tabAuthAutoIds.size > 0 ? `(tab-auth auto: ${[...tabAuthAutoIds].join(',')})` : '(tab-auth auto: none)',
+  )
 
   // 第一步：分离缓存命中和需要检查的平台
   for (const meta of metas) {
     const cached = cache[meta.id]
 
-    // 会开标签鉴权的平台：默认跳过自动真检；设置开启后走下方缓存/检查逻辑
-    // 有缓存时仍校验 TTL，过期后降为「需手动检测」，避免假登录且无法重检
-    if (isTabAuthPlatform(meta.id) && !tabAuthAutoDetect) {
+    // 会开标签鉴权且未勾选自动检测：不真检；TTL 内沿用缓存（忽略 forceRefresh），过期需手动重检
+    if (isTabAuthPlatform(meta.id) && !tabAuthAutoIds.has(meta.id)) {
       const cacheTTL = cached?.isAuthenticated
         ? AUTH_CACHE_TTL_AUTHENTICATED
         : AUTH_CACHE_TTL_UNAUTHENTICATED
-      const cacheValid = !!cached && now - cached.timestamp < cacheTTL && !forceRefresh
+      const cacheValid = !!cached && now - cached.timestamp < cacheTTL
       if (cacheValid && cached) {
-        logger.debug(
-          ` Using cached auth for tab-auth platform ${meta.id} (TTL: ${cacheTTL / 1000}s, no auto recheck)`,
-        )
+        logAuthDetect(meta.id, {
+          detectMethod: 'cache',
+          isAuthenticated: cached.isAuthenticated,
+          source: 'cache',
+        })
         results.push({
           ...meta,
           isAuthenticated: cached.isAuthenticated,
@@ -392,7 +424,12 @@ export async function checkAllPlatformsAuth(forceRefresh = false) {
           error: cached.error,
         })
       } else {
-        logger.debug(` Skip auto auth for ${meta.id} (no/expired cache; wait for manual recheck)`)
+        logAuthDetect(meta.id, {
+          detectMethod: 'manual-required',
+          isAuthenticated: false,
+          source: 'skipped',
+          error: '请手动重新检测登录状态',
+        })
         // 过期则改写缓存为未登录，避免 platformListCache / 下次首屏继续假绿
         cache[meta.id] = {
           isAuthenticated: false,
@@ -409,15 +446,23 @@ export async function checkAllPlatformsAuth(forceRefresh = false) {
     }
 
     const cacheTTL = cached?.isAuthenticated ? AUTH_CACHE_TTL_AUTHENTICATED : AUTH_CACHE_TTL_UNAUTHENTICATED
-    const cacheValid = cached && (now - cached.timestamp < cacheTTL) && !forceRefresh
+    // forceRefresh：未登录仍强制重检（用户可能刚登录）；已登录且未过期则沿用缓存，避免 SW 偶发失败冲掉绿勾
+    const cacheValid =
+      !!cached &&
+      now - cached.timestamp < cacheTTL &&
+      (!forceRefresh || !!cached.isAuthenticated)
 
     if (cacheValid) {
-      logger.debug(` Using cached auth for ${meta.id} (TTL: ${cacheTTL / 1000}s)`)
+      logAuthDetect(meta.id, {
+        detectMethod: 'cache',
+        isAuthenticated: !!cached!.isAuthenticated,
+        source: 'cache',
+      })
       results.push({
         ...meta,
-        isAuthenticated: cached.isAuthenticated,
-        username: cached.username,
-        error: cached.error,
+        isAuthenticated: cached!.isAuthenticated,
+        username: cached!.username,
+        error: cached!.error,
       })
     } else {
       needsCheck.push(meta)
@@ -440,7 +485,33 @@ export async function checkAllPlatformsAuth(forceRefresh = false) {
               AUTH_CHECK_TIMEOUT,
               `认证检查超时（${AUTH_CHECK_TIMEOUT / 1000}秒）`
             )
-            logger.debug(` ${meta.id} auth result:`, auth)
+            const prev = cache[meta.id]
+            const keepPrevAuth =
+              !auth.isAuthenticated &&
+              !!prev?.isAuthenticated &&
+              now - prev.timestamp < AUTH_CACHE_TTL_AUTHENTICATED
+
+            if (keepPrevAuth && prev) {
+              logAuthDetect(meta.id, {
+                detectMethod: 'cache-keep',
+                isAuthenticated: true,
+                source: 'cache',
+                error: auth.error || 'live check failed; keep previous auth',
+              })
+              return {
+                ...meta,
+                isAuthenticated: true,
+                username: prev.username,
+                error: prev.error,
+              }
+            }
+
+            logAuthDetect(meta.id, {
+              detectMethod: auth.detectMethod,
+              isAuthenticated: auth.isAuthenticated,
+              source: 'live',
+              error: auth.error,
+            })
 
             // 追踪认证检查
             trackAuthCheck(meta.id, auth.isAuthenticated).catch(() => {})
@@ -463,6 +534,28 @@ export async function checkAllPlatformsAuth(forceRefresh = false) {
           return { ...meta, isAuthenticated: false, error: 'Adapter not found' }
         } catch (error) {
           logger.error(`${meta.id} auth error:`, error)
+          const prev = cache[meta.id]
+          if (prev?.isAuthenticated && now - prev.timestamp < AUTH_CACHE_TTL_AUTHENTICATED) {
+            logAuthDetect(meta.id, {
+              detectMethod: 'cache-keep',
+              isAuthenticated: true,
+              source: 'cache',
+              error: (error as Error).message,
+            })
+            return {
+              ...meta,
+              isAuthenticated: true,
+              username: prev.username,
+              error: prev.error,
+            }
+          }
+
+          logAuthDetect(meta.id, {
+            detectMethod: 'error',
+            isAuthenticated: false,
+            source: 'live',
+            error: (error as Error).message,
+          })
 
           // 缓存错误状态
           cache[meta.id] = {

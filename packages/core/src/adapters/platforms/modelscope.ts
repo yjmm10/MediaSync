@@ -3,7 +3,7 @@
  * https://modelscope.cn/learn/create
  *
  * 仅保存草稿；正文为 Cangjie JsonML（由 Markdown 转换）。
- * 鉴权：GET /api/v1/users/login/info（SW 优先，失败再页面上下文）。
+ * 鉴权：GET /api/v1/users/login/info（SW 优先，对齐浏览器可不带 CSRF；失败仅复用已开标签，不自动开页）。
  * 图片：uploadUrl(RACE_IMAGE) → OSS PUT → downloadUrl。
  * 草稿：POST /api/v1/articles { ContentDraft }；成功后 /learn/edit/{Id}。
  * 创建需账号具备勋章；不支持 Mermaid / 公式（降级为普通代码块，平台不渲染）；本地 data URI 剥离。
@@ -497,67 +497,125 @@ export class ModelscopeAdapter extends PipelineAdapter {
     return headers
   }
 
+  /** 鉴权专用头：对齐浏览器 login/info（可不带 CSRF） */
+  private authProbeHeaders(withCsrf: boolean, csrf: string): Record<string, string> {
+    const headers: Record<string, string> = {
+      Accept: 'application/json, text/plain, */*',
+      'x-modelscope-accept-language': 'zh_CN',
+    }
+    if (withCsrf && csrf) headers['X-CSRF-TOKEN'] = csrf
+    return headers
+  }
+
   private async detectAuthViaSw(): Promise<AuthResult | null> {
     return this.withHeaderRules(this.HEADER_RULES, async () => {
-      const response = await this.runtime.fetch(LOGIN_INFO_URL, {
-        method: 'GET',
-        credentials: 'include',
-        headers: await this.jsonHeaders(),
-      })
-      const text = await response.text()
-      let data: MsApiResponse<LoginInfoData>
-      try {
-        data = JSON.parse(text) as MsApiResponse<LoginInfoData>
-      } catch {
-        logger.debug('SW login/info non-JSON:', text.substring(0, 120))
-        return null
+      const csrf = await this.getCsrfToken()
+      const tryOnce = async (withCsrf: boolean) => {
+        const response = await this.runtime.fetch(LOGIN_INFO_URL, {
+          method: 'GET',
+          credentials: 'include',
+          headers: this.authProbeHeaders(withCsrf, csrf),
+        })
+        const text = await response.text()
+        let data: MsApiResponse<LoginInfoData>
+        try {
+          data = JSON.parse(text) as MsApiResponse<LoginInfoData>
+        } catch {
+          logger.info('SW login/info non-JSON:', text.substring(0, 120))
+          return null
+        }
+        return authFromLoginInfo(data)
       }
-      return authFromLoginInfo(data)
+
+      // 先按 curl：不带 CSRF
+      const without = await tryOnce(false)
+      if (without) return without
+      if (csrf) {
+        const withToken = await tryOnce(true)
+        if (withToken) return withToken
+      }
+      return null
     })
   }
 
-  private async detectAuthViaPage(): Promise<AuthResult | null> {
-    if (!this.runtime.tabs) return null
-    const data = await this.pageFetchJson<MsApiResponse<LoginInfoData>>(
-      PAGE_URL_PATTERN,
-      CREATE_URL,
-      LOGIN_INFO_URL,
-      {
-        method: 'GET',
-        headers: {
-          Accept: 'application/json',
+  /** 仅复用已打开魔搭标签（不 create） */
+  private async detectAuthViaExistingTab(): Promise<AuthResult | null> {
+    if (!this.runtime.tabs?.query || !this.runtime.tabs.executeScript) return null
+    const tabs = await this.runtime.tabs.query([
+      '*://modelscope.cn/learn/*',
+      '*://modelscope.cn/*',
+    ])
+    const tabId = tabs.find((t) => t.id !== undefined)?.id
+    if (tabId === undefined) return null
+
+    try {
+      const pageResult = await this.runtime.tabs.executeScript(
+        tabId,
+        async (url: string) => {
+          try {
+            const res = await fetch(url, {
+              method: 'GET',
+              credentials: 'include',
+              headers: {
+                Accept: 'application/json, text/plain, */*',
+                'x-modelscope-accept-language': 'zh_CN',
+              },
+            })
+            return { text: await res.text() }
+          } catch (error) {
+            return { text: '', error: (error as Error)?.message || String(error) }
+          }
         },
+        [LOGIN_INFO_URL],
+      )
+      const result = pageResult as { text?: string; error?: string } | null
+      if (result?.error || !result?.text?.trim()) return null
+      try {
+        return authFromLoginInfo(JSON.parse(result.text) as MsApiResponse<LoginInfoData>)
+      } catch {
+        return null
       }
-    )
-    return authFromLoginInfo(data)
+    } catch (error) {
+      logger.debug('existing-tab auth failed:', error)
+      return null
+    }
   }
 
   async checkAuth(): Promise<AuthResult> {
     try {
       try {
         const fromSw = await this.detectAuthViaSw()
-        if (fromSw) return fromSw
-        logger.debug('SW login/info did not recognize login')
+        if (fromSw) {
+          logger.info('checkAuth ok via sw-api login/info')
+          return { ...fromSw, detectMethod: 'sw-api' }
+        }
+        logger.info('SW login/info did not recognize login')
       } catch (error) {
-        logger.debug('SW login probe failed:', error)
+        logger.info('SW login probe failed:', (error as Error).message)
       }
 
       try {
-        const fromPage = await this.detectAuthViaPage()
-        if (fromPage) return fromPage
+        const fromTab = await this.detectAuthViaExistingTab()
+        if (fromTab) {
+          logger.info('checkAuth ok via existing-tab')
+          return { ...fromTab, detectMethod: 'existing-tab' }
+        }
       } catch (error) {
-        logger.debug('pageFetchJson login probe failed:', error)
+        logger.debug('existing-tab login probe failed:', error)
       }
 
       return {
         isAuthenticated: false,
-        error: `未登录魔搭社区，请先打开并登录 ${CREATE_URL}`,
+        detectMethod: 'none',
+        error: `未登录魔搭社区；可打开 ${CREATE_URL} 后重新检测（不会自动开页）`,
       }
     } catch (error) {
       logger.debug('checkAuth: not logged in -', error)
-      return { isAuthenticated: false, error: (error as Error).message }
-    } finally {
-      await this.releaseEphemeralTabs()
+      return {
+        isAuthenticated: false,
+        detectMethod: 'none',
+        error: (error as Error).message,
+      }
     }
   }
 
@@ -802,11 +860,9 @@ export class ModelscopeAdapter extends PipelineAdapter {
 
   // ============ 管道钩子 ============
 
-  /** 1. 鉴权：SW + 页面上下文级联 */
+  /** 1. 鉴权：SW login/info（不开页） */
   protected async authorize(_ctx: PublishContext): Promise<void> {
-    const authed =
-      (await this.detectAuthViaSw().catch(() => null)) ||
-      (await this.detectAuthViaPage().catch(() => null))
+    const authed = await this.detectAuthViaSw().catch(() => null)
     if (!authed) {
       throw new Error(`未登录魔搭社区，请先打开并登录 ${CREATE_URL}`)
     }

@@ -42,6 +42,11 @@ export interface AuthResult {
   userId?: string
   avatar?: string
   error?: string
+  /**
+   * 本次鉴权实际命中的探测路径（便于统计常用登录/检测方式）。
+   * 例：sw-api / existing-tab / page-tab / cookie / cache
+   */
+  detectMethod?: string
 }
 
 /**

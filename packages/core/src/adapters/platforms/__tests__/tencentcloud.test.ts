@@ -1,5 +1,25 @@
 import { describe, expect, it } from 'vitest'
-import { parseNumericIds, splitTagParams } from '../tencentcloud'
+import { authFromSessionJson, parseNumericIds, splitTagParams } from '../tencentcloud'
+
+describe('authFromSessionJson', () => {
+  it('parses code=0 with user fields', () => {
+    expect(
+      authFromSessionJson({
+        code: 0,
+        data: { userId: 8729876, nickName: 'alice', avatarUrl: 'https://a.com/a.png' },
+      }),
+    ).toEqual({
+      isAuthenticated: true,
+      userId: '8729876',
+      username: 'alice',
+      avatar: 'https://a.com/a.png',
+    })
+  })
+
+  it('rejects non-zero code', () => {
+    expect(authFromSessionJson({ code: 1, data: { userId: 1 } })).toBeNull()
+  })
+})
 
 describe('tencentcloud tag/id helpers', () => {
   it('parseNumericIds keeps only positive integer strings/numbers', () => {
