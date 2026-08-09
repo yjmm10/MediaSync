@@ -3,6 +3,7 @@
  * https://developer.volcengine.com/articles/draft
  *
  * 仅保存草稿；正文为 Markdown（含 mermaid / 代码语言）。
+ * 鉴权：SW queryUser（x-csrf-token）→ SW user/get → pageFetchJson（同序）；finally releaseEphemeralTabs。
  * 外链图：本版本支持经 ImageX 转存；本地 data URI 暂不支持（会剥离）。
  * ImageX：get-token → ApplyImageUpload → TOS PUT → CommitImageUpload → get-url
  */
@@ -21,8 +22,11 @@ const IMAGEX_HOST = 'https://imagex.bytedanceapi.com'
 const BASE = 'https://developer.volcengine.com'
 const DRAFT_URL = `${BASE}/articles/draft`
 const PAGE_URL_PATTERN = '*://developer.volcengine.com/*'
+const QUERY_USER_URL = `${BASE}/api/passport/account/queryUser`
+const USER_GET_URL = `${BASE}/proxy_tech_api/v1/user/get`
 /** SW fetch 可能丢 SameSite；收集后经 DNR 注入（resourceTypes 含 other） */
 const COOKIE_DOMAINS = ['volcengine.com', 'developer.volcengine.com']
+const CSRF_COOKIE = 'csrfToken'
 
 interface VolcUserPayload {
   data?: {
@@ -35,6 +39,89 @@ interface VolcUserPayload {
   }
   err_no?: number
   err_msg?: string
+}
+
+/** passport queryUser 响应（字段随版本略有差异，解析放宽） */
+export interface VolcQueryUserPayload {
+  ResponseMetadata?: { Error?: { Code?: string; Message?: string } }
+  Result?: {
+    Account?: {
+      Id?: number | string
+      Identity?: string
+      UserName?: string
+      DisplayName?: string
+    }
+    User?: {
+      Id?: number | string
+      UserName?: string
+      DisplayName?: string
+      AccountId?: number | string
+    }
+    AccountId?: number | string
+    UserName?: string
+    Identity?: string
+  }
+  code?: number
+  data?: Record<string, unknown>
+  message?: string
+}
+
+/** 从 user/get JSON 解析登录态（可单测） */
+export function authFromVolcUser(data: VolcUserPayload | null | undefined): AuthResult | null {
+  if (!data) return null
+  if (data.err_no !== undefined && data.err_no !== 0) return null
+  const userId = data.data?.xid || data.data?.employee_id
+  if (!userId) return null
+  return {
+    isAuthenticated: true,
+    userId,
+    username: data.data?.volc_name || data.data?.name || data.data?.full_name,
+    avatar: data.data?.avatar,
+  }
+}
+
+/** 从 queryUser JSON 解析登录态（可单测） */
+export function authFromVolcQueryUser(
+  data: VolcQueryUserPayload | null | undefined,
+): AuthResult | null {
+  if (!data) return null
+  if (data.ResponseMetadata?.Error?.Code) return null
+  if (typeof data.code === 'number' && data.code !== 0) return null
+
+  const result = data.Result
+  const account = result?.Account
+  const user = result?.User
+  const loose = data.data as
+    | { AccountId?: string; accountId?: string; Id?: string; UserName?: string }
+    | undefined
+  const userId = String(
+    account?.Id ||
+      user?.Id ||
+      user?.AccountId ||
+      result?.AccountId ||
+      loose?.AccountId ||
+      loose?.accountId ||
+      loose?.Id ||
+      '',
+  ).trim()
+  const username = String(
+    account?.DisplayName ||
+      account?.UserName ||
+      account?.Identity ||
+      user?.DisplayName ||
+      user?.UserName ||
+      result?.UserName ||
+      result?.Identity ||
+      loose?.UserName ||
+      '',
+  ).trim()
+
+  if (!userId && !username) return null
+  return {
+    isAuthenticated: true,
+    userId: userId || undefined,
+    username: username || userId || undefined,
+  }
 }
 
 interface ImageXToken {
@@ -137,16 +224,7 @@ export class VolcengineAdapter extends PipelineAdapter {
   ]
 
   private authFromUser(data: VolcUserPayload | null | undefined): AuthResult | null {
-    if (!data) return null
-    if (data.err_no !== undefined && data.err_no !== 0) return null
-    const userId = data.data?.xid || data.data?.employee_id
-    if (!userId) return null
-    return {
-      isAuthenticated: true,
-      userId,
-      username: data.data?.volc_name || data.data?.name || data.data?.full_name,
-      avatar: data.data?.avatar,
-    }
+    return authFromVolcUser(data)
   }
 
   /** 收集火山相关 Cookie，供 DNR 注入（绕过 SW 丢 SameSite 会话） */
@@ -164,6 +242,32 @@ export class VolcengineAdapter extends PipelineAdapter {
       }
     }
     return [...map.entries()].map(([name, value]) => `${name}=${value}`).join('; ')
+  }
+
+  private async getCsrfToken(): Promise<string> {
+    const header = await this.collectCookieHeader()
+    const re = new RegExp(`(?:^|;\\s*)${CSRF_COOKIE}=([^;]*)`)
+    const m = header.match(re)
+    if (m?.[1]) {
+      try {
+        return decodeURIComponent(m[1])
+      } catch {
+        return m[1]
+      }
+    }
+    if (this.runtime.getCookie) {
+      for (const domain of COOKIE_DOMAINS) {
+        const raw = await this.runtime.getCookie(domain, CSRF_COOKIE)
+        if (raw) {
+          try {
+            return decodeURIComponent(raw)
+          } catch {
+            return raw
+          }
+        }
+      }
+    }
+    return ''
   }
 
   private hasLoginCookies(cookieHeader: string): boolean {
@@ -207,10 +311,42 @@ export class VolcengineAdapter extends PipelineAdapter {
     )
   }
 
-  /** SW + DNR：优先路径；必须用 POST（GET 返回 SPA HTML） */
+  /** SW：passport queryUser（对齐浏览器，空 body + x-csrf-token） */
+  private async detectAuthViaQueryUser(): Promise<AuthResult | null> {
+    return this.withVolcSession(async () => {
+      const csrf = await this.getCsrfToken()
+      const headers: Record<string, string> = {
+        Accept: 'application/json, text/plain, */*',
+        'Content-Type': 'application/json',
+      }
+      if (csrf) headers['x-csrf-token'] = csrf
+
+      const response = await this.runtime.fetch(QUERY_USER_URL, {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: '',
+      })
+      const text = await response.text()
+      let data: VolcQueryUserPayload
+      try {
+        data = JSON.parse(text) as VolcQueryUserPayload
+      } catch {
+        logger.info('SW queryUser non-JSON:', text.substring(0, 120))
+        return null
+      }
+      const auth = authFromVolcQueryUser(data)
+      if (!auth) {
+        logger.info('SW queryUser no usable user:', text.substring(0, 160))
+      }
+      return auth
+    })
+  }
+
+  /** SW 回退：旧社区 user/get */
   private async detectAuthViaSw(): Promise<AuthResult | null> {
     return this.withVolcSession(async () => {
-      const response = await this.runtime.fetch(`${BASE}/proxy_tech_api/v1/user/get`, {
+      const response = await this.runtime.fetch(USER_GET_URL, {
         method: 'POST',
         credentials: 'include',
         headers: {
@@ -460,13 +596,33 @@ export class VolcengineAdapter extends PipelineAdapter {
     }
   }
 
-  /** 页面上下文回退：第一方 Cookie 一定带上 */
+  /** 页面上下文回退：queryUser 优先，再 user/get */
   private async detectAuthViaPage(): Promise<AuthResult | null> {
     if (!this.runtime.tabs) return null
+
+    const csrf = await this.getCsrfToken()
+    try {
+      const qHeaders: Record<string, string> = {
+        Accept: 'application/json, text/plain, */*',
+        'Content-Type': 'application/json',
+      }
+      if (csrf) qHeaders['x-csrf-token'] = csrf
+      const qData = await this.pageFetchJson<VolcQueryUserPayload>(
+        PAGE_URL_PATTERN,
+        DRAFT_URL,
+        QUERY_USER_URL,
+        { method: 'POST', headers: qHeaders, body: '' },
+      )
+      const fromQuery = authFromVolcQueryUser(qData)
+      if (fromQuery) return fromQuery
+    } catch (error) {
+      logger.debug('page queryUser failed:', error)
+    }
+
     const data = await this.pageFetchJson<VolcUserPayload>(
       PAGE_URL_PATTERN,
       DRAFT_URL,
-      `${BASE}/proxy_tech_api/v1/user/get`,
+      USER_GET_URL,
       {
         method: 'POST',
         headers: {
@@ -474,26 +630,43 @@ export class VolcengineAdapter extends PipelineAdapter {
           Accept: 'application/json',
         },
         body: '{}',
-      }
+      },
     )
     return this.authFromUser(data)
   }
 
   async checkAuth(): Promise<AuthResult> {
     try {
-      // 1) 优先 SW（Cookie DNR 注入）；已打开社区页时通常足够
+      // 1) SW queryUser（对齐浏览器）
+      try {
+        const fromQuery = await this.detectAuthViaQueryUser()
+        if (fromQuery) {
+          logger.info('checkAuth ok via sw-api queryUser')
+          return { ...fromQuery, detectMethod: 'sw-api' }
+        }
+      } catch (error) {
+        logger.info('SW queryUser failed:', (error as Error).message)
+      }
+
+      // 2) SW user/get
       try {
         const fromSw = await this.detectAuthViaSw()
-        if (fromSw) return fromSw
+        if (fromSw) {
+          logger.info('checkAuth ok via sw-api user/get')
+          return { ...fromSw, detectMethod: 'sw-api-userget' }
+        }
         logger.debug('SW user/get did not recognize login')
       } catch (error) {
         logger.debug('SW login probe failed:', error)
       }
 
-      // 2) 回退页面上下文
+      // 3) 回退页面上下文（可开草稿页）
       try {
         const fromPage = await this.detectAuthViaPage()
-        if (fromPage) return fromPage
+        if (fromPage) {
+          logger.info('checkAuth ok via page-tab')
+          return { ...fromPage, detectMethod: 'page-tab' }
+        }
       } catch (error) {
         logger.debug('pageFetchJson login probe failed:', error)
       }
@@ -502,16 +675,23 @@ export class VolcengineAdapter extends PipelineAdapter {
       if (this.hasLoginCookies(cookieHeader)) {
         return {
           isAuthenticated: false,
-          error: '会话 Cookie 存在但社区未识别，请打开并刷新 https://developer.volcengine.com/articles/draft 后重试',
+          detectMethod: 'none',
+          error:
+            '会话 Cookie 存在但社区未识别，请打开并刷新 https://developer.volcengine.com/articles/draft 后重试',
         }
       }
       return {
         isAuthenticated: false,
+        detectMethod: 'none',
         error: '未登录火山引擎开发者社区，请先打开并登录 https://developer.volcengine.com/articles/draft',
       }
     } catch (error) {
       logger.debug('checkAuth: not logged in -', error)
-      return { isAuthenticated: false, error: (error as Error).message }
+      return {
+        isAuthenticated: false,
+        detectMethod: 'none',
+        error: (error as Error).message,
+      }
     } finally {
       await this.releaseEphemeralTabs()
     }
@@ -519,9 +699,10 @@ export class VolcengineAdapter extends PipelineAdapter {
 
   // ============ 管道钩子 ============
 
-  /** 1. 鉴权：SW + 页面上下文级联 */
+  /** 1. 鉴权：queryUser → user/get → 页面上下文 */
   protected async authorize(_ctx: PublishContext): Promise<void> {
     const authed =
+      (await this.detectAuthViaQueryUser().catch(() => null)) ||
       (await this.detectAuthViaSw().catch(() => null)) ||
       (await this.detectAuthViaPage().catch(() => null))
     if (!authed) {
@@ -529,7 +710,7 @@ export class VolcengineAdapter extends PipelineAdapter {
       throw new Error(
         this.hasLoginCookies(cookieHeader)
           ? '会话 Cookie 存在但社区未识别，请打开并刷新 https://developer.volcengine.com/articles/draft 后重试'
-          : '未登录火山引擎开发者社区，请先打开并登录 https://developer.volcengine.com/articles/draft'
+          : '未登录火山引擎开发者社区，请先打开并登录 https://developer.volcengine.com/articles/draft',
       )
     }
   }

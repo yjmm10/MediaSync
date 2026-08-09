@@ -3,6 +3,7 @@
  * https://qianfan.cloud.baidu.com/qianfandev/topic/create
  *
  * 仅保存草稿；正文为 Slate JSON（mdContent）+ 简易 htmlContent。
+ * 鉴权：SW user_center/current → 已开标签 → pageFetchJson(创作页) 可开页；结束后 releaseEphemeralTabs。
  * CSRF：cookie bce-user-info-ct-id → header csrftoken
  * SW fetch 常丢 SameSite Cookie，需 DNR 注入 Cookie（resourceTypes 含 other）
  * ⚠️ 本版本不支持图片：本地 data URI 会剥离；http(s) 外链也不中转图床。
@@ -817,15 +818,52 @@ export class QianfanAdapter extends PipelineAdapter {
         }
       })
       const fromInjected = this.authFromUser(injected)
-      if (fromInjected) return fromInjected
+      if (fromInjected) {
+        logger.info('checkAuth ok via sw-api')
+        return { ...fromInjected, detectMethod: 'sw-api' }
+      }
 
       // ② 仅复用已打开千帆页（不 create）
       try {
         const pageUser = await this.fetchUserViaExistingTab()
         const fromPage = this.authFromUser(pageUser)
-        if (fromPage) return fromPage
+        if (fromPage) {
+          logger.info('checkAuth ok via existing-tab')
+          return { ...fromPage, detectMethod: 'existing-tab' }
+        }
       } catch (error) {
         logger.debug('existing-tab login probe failed:', error)
+      }
+
+      // ③ 自动开创作页再探测（对齐百度开发者完整旧行为）
+      try {
+        const csrf = await this.getCsrfToken().catch(() => '')
+        const headers: Record<string, string> = {
+          Accept: 'application/json, text/plain, */*',
+        }
+        if (csrf) headers.csrftoken = csrf
+        const data = await this.pageFetchJson<QianfanApiResponse<QianfanUser>>(
+          PAGE_URL_PATTERN,
+          CREATE_URL,
+          `${API}/user_center/current`,
+          { method: 'GET', headers },
+        )
+        const fromAuto = this.authFromUser(data?.result)
+        if (fromAuto) {
+          logger.info('checkAuth ok via page-tab')
+          return { ...fromAuto, detectMethod: 'page-tab' }
+        }
+        if (data && data.success === false) {
+          return {
+            isAuthenticated: false,
+            detectMethod: 'page-tab',
+            error: this.extractError(data) || '登录态无效',
+          }
+        }
+      } catch (error) {
+        logger.debug('pageFetchJson login probe failed:', error)
+      } finally {
+        await this.releaseEphemeralTabs()
       }
 
       const hasTab = await this.hasExistingQianfanTab()
@@ -833,23 +871,29 @@ export class QianfanAdapter extends PipelineAdapter {
         if (hasTab) {
           return {
             isAuthenticated: false,
+            detectMethod: 'none',
             error: '会话 Cookie 存在但社区未识别，请刷新千帆社区页后重新检测',
           }
         }
         return {
           isAuthenticated: false,
-          error:
-            '会话 Cookie 存在但未识别；可打开 https://qianfan.cloud.baidu.com/qianfandev 后重新检测（不会自动开页）',
+          detectMethod: 'none',
+          error: `会话 Cookie 存在但未识别；请确认已登录 ${CREATE_URL} 后重试`,
         }
       }
 
       return {
         isAuthenticated: false,
+        detectMethod: 'none',
         error: '未登录千帆社区（未找到会话 Cookie）',
       }
     } catch (error) {
       logger.debug('checkAuth failed:', error)
-      return { isAuthenticated: false, error: (error as Error).message }
+      return {
+        isAuthenticated: false,
+        detectMethod: 'none',
+        error: (error as Error).message,
+      }
     }
   }
 
@@ -1010,26 +1054,26 @@ export class QianfanAdapter extends PipelineAdapter {
 
     type PageUploadPayload =
       | {
-          mode: 'url'
-          imageUrl: string
-          filename: string
-          csrf: string
-          uploadUrl: string
-        }
+        mode: 'url'
+        imageUrl: string
+        filename: string
+        csrf: string
+        uploadUrl: string
+      }
       | {
-          mode: 'inline'
-          base64: string
-          mime: string
-          filename: string
-          csrf: string
-          uploadUrl: string
-        }
+        mode: 'inline'
+        base64: string
+        mime: string
+        filename: string
+        csrf: string
+        uploadUrl: string
+      }
       | {
-          mode: 'storage'
-          storageKey: string
-          csrf: string
-          uploadUrl: string
-        }
+        mode: 'storage'
+        storageKey: string
+        csrf: string
+        uploadUrl: string
+      }
 
     let payload: PageUploadPayload
     let storageKey: string | null = null
