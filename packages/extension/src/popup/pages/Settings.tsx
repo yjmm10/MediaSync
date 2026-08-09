@@ -31,6 +31,13 @@ import {
   setSyncMessageSizeThresholdMb,
 } from '../../lib/sync-message-threshold'
 import {
+  DEFAULT_SYNC_PLATFORM_CONCURRENCY,
+  MAX_SYNC_PLATFORM_CONCURRENCY,
+  MIN_SYNC_PLATFORM_CONCURRENCY,
+  getSyncPlatformConcurrency,
+  setSyncPlatformConcurrency,
+} from '../../lib/sync-concurrency'
+import {
   getTabAuthAutoDetectIds,
   setTabAuthAutoDetectIds,
 } from '../../lib/tab-auth-auto-detect'
@@ -133,10 +140,12 @@ export function SettingsPage() {
   const [syncMsgThresholdMb, setSyncMsgThresholdMbState] = useState(
     DEFAULT_SYNC_MESSAGE_SIZE_THRESHOLD_MB,
   )
+  const [syncConcurrency, setSyncConcurrency] = useState(DEFAULT_SYNC_PLATFORM_CONCURRENCY)
   const [serverUrlInput, setServerUrlInput] = useState('')
   const serverUrlTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const cacheLimitTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const syncThresholdTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const syncConcurrencyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const refreshLocalMdCacheBytes = () => {
     getLocalMdCacheBytes().then(setLocalMdCacheBytes)
@@ -183,6 +192,7 @@ export function SettingsPage() {
     getLocalMdCacheLimit().then(setLocalMdCacheLimitState)
     getLocalMdTitleOrder().then(setLocalMdTitleOrderState)
     getSyncMessageSizeThresholdMb().then(setSyncMsgThresholdMbState)
+    getSyncPlatformConcurrency().then(setSyncConcurrency)
     refreshLocalMdCacheBytes()
   }, [])
 
@@ -323,6 +333,20 @@ export function SettingsPage() {
     }, 400)
   }
 
+  const handleSyncConcurrencyChange = (value: string) => {
+    const parsed = Number(value)
+    if (!Number.isFinite(parsed)) return
+    const next = Math.min(
+      MAX_SYNC_PLATFORM_CONCURRENCY,
+      Math.max(MIN_SYNC_PLATFORM_CONCURRENCY, Math.round(parsed)),
+    )
+    setSyncConcurrency(next)
+    if (syncConcurrencyTimer.current) clearTimeout(syncConcurrencyTimer.current)
+    syncConcurrencyTimer.current = setTimeout(() => {
+      setSyncPlatformConcurrency(next).then(setSyncConcurrency)
+    }, 400)
+  }
+
   return (
     <div className="page-root flex flex-col h-[500px]">
       <SubPageHeader title="设置" onBack={() => navigate('/')} />
@@ -430,6 +454,26 @@ export function SettingsPage() {
 
         {tab === 'platform' && (
           <>
+            <div className="card-soft p-3 space-y-2">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium">同步并发数</p>
+                  <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
+                    同时处理的平台数量。范围 {MIN_SYNC_PLATFORM_CONCURRENCY}–
+                    {MAX_SYNC_PLATFORM_CONCURRENCY}，默认 {DEFAULT_SYNC_PLATFORM_CONCURRENCY}。
+                  </p>
+                </div>
+                <input
+                  type="number"
+                  min={MIN_SYNC_PLATFORM_CONCURRENCY}
+                  max={MAX_SYNC_PLATFORM_CONCURRENCY}
+                  value={syncConcurrency}
+                  onChange={(e) => handleSyncConcurrencyChange(e.target.value)}
+                  className="input-soft w-16 text-center font-mono tabular-nums"
+                />
+              </div>
+            </div>
+
             <section className="space-y-2">
               <button
                 type="button"

@@ -20,6 +20,7 @@ import {
 import { preparePlatformContents } from './prepare-platform-contents'
 import { applyOriginalMarkdownToPlatformContents } from '../lib/source-content'
 import { buildPreprocessMessage } from '../lib/sync-message-threshold'
+import { getSyncPlatformConcurrency } from '../lib/sync-concurrency'
 
 const logger = createLogger('SyncService')
 
@@ -268,7 +269,7 @@ export async function performSync(
 
   // 分批：preparePlatformContents(本批) → syncToMultiplePlatforms(本批)，尽快产出进度
   const allResults: SyncResult[] = []
-  const PREPARE_SYNC_BATCH = 3
+  const concurrency = await getSyncPlatformConcurrency()
 
   if (dslPlatformIds.length > 0) {
     const mergedContents: Record<string, { html: string; markdown: string }> = {
@@ -302,8 +303,8 @@ export async function performSync(
       },
     }
 
-    for (let i = 0; i < dslPlatformIds.length; i += PREPARE_SYNC_BATCH) {
-      const batchIds = dslPlatformIds.slice(i, i + PREPARE_SYNC_BATCH)
+    for (let i = 0; i < dslPlatformIds.length; i += concurrency) {
+      const batchIds = dslPlatformIds.slice(i, i + concurrency)
       try {
         const batchContents = await preparePlatformContents(processedArticle, batchIds)
         Object.assign(mergedContents, batchContents)
@@ -312,7 +313,13 @@ export async function performSync(
       } catch (error) {
         logger.warn('preparePlatformContents batch failed:', error)
       }
-      await syncToMultiplePlatforms(batchIds, processedArticle as Parameters<typeof syncToMultiplePlatforms>[1], syncCallbacks, source)
+      await syncToMultiplePlatforms(
+        batchIds,
+        processedArticle as Parameters<typeof syncToMultiplePlatforms>[1],
+        syncCallbacks,
+        source,
+        concurrency,
+      )
     }
   }
 

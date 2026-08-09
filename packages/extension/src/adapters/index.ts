@@ -16,6 +16,7 @@ import {
 } from '../lib/tab-auth-platforms'
 import { createExtensionRuntime } from '../runtime/extension'
 import { createLogger } from '../lib/logger'
+import { getSyncPlatformConcurrency } from '../lib/sync-concurrency'
 import {
   trackSyncStart,
   trackPlatformSync,
@@ -678,9 +679,6 @@ export async function syncToPlatform(
   }
 }
 
-// 并发数量限制
-const CONCURRENCY_LIMIT = 3
-
 // 同步取消控制
 let syncAbortController: AbortController | null = null
 
@@ -704,18 +702,20 @@ export function isSyncing(): boolean {
 }
 
 /**
- * 同步文章到多个平台（并行，最多同时 3 个，支持取消）
+ * 同步文章到多个平台（并行，并发数来自设置，默认 2，支持取消）
  */
 export async function syncToMultiplePlatforms(
   platformIds: string[],
   article: Article,
   callbacks?: SyncCallbacks,
   source = 'popup', // 来源：popup, weixin, weixin-editor, mcp 等
+  concurrency?: number,
 ): Promise<SyncResult[]> {
   // 创建新的取消控制器
   syncAbortController = new AbortController()
   const signal = syncAbortController.signal
 
+  const limit = Math.max(1, concurrency ?? await getSyncPlatformConcurrency())
   const results: SyncResult[] = []
   const startTime = Date.now()
 
@@ -818,8 +818,8 @@ export async function syncToMultiplePlatforms(
     return result
   }
 
-  // 分批并行执行（每批最多 CONCURRENCY_LIMIT 个）
-  for (let i = 0; i < platformIds.length; i += CONCURRENCY_LIMIT) {
+  // 分批并行执行（每批最多 limit 个）
+  for (let i = 0; i < platformIds.length; i += limit) {
     // 每批前检查是否取消
     if (signal.aborted) {
       // 剩余平台标记为已取消
@@ -837,7 +837,7 @@ export async function syncToMultiplePlatforms(
       break
     }
 
-    const batch = platformIds.slice(i, i + CONCURRENCY_LIMIT)
+    const batch = platformIds.slice(i, i + limit)
     const batchResults = await Promise.all(batch.map(syncOne))
     results.push(...batchResults)
   }

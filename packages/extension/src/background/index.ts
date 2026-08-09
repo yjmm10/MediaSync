@@ -41,6 +41,7 @@ import {
   PENDING_SYNC_ARTICLE_KEY,
   buildPreprocessMessage,
 } from '../lib/sync-message-threshold'
+import { getSyncPlatformConcurrency } from '../lib/sync-concurrency'
 
 const logger = createLogger('Background')
 
@@ -369,7 +370,7 @@ async function handleMessage(message: MessageAction, sender?: chrome.runtime.Mes
 
       const allResults: any[] = []
       /** 与 syncToMultiplePlatforms 批大小一致：先准备本批再同步，尽快出首个结果 */
-      const PREPARE_SYNC_BATCH = 3
+      const concurrency = await getSyncPlatformConcurrency()
 
       const syncCallbacks = {
         onResult: (result: { platform: string; success: boolean; postUrl?: string; draftOnly?: boolean; error?: string; timestamp?: number }) => {
@@ -412,8 +413,8 @@ async function handleMessage(message: MessageAction, sender?: chrome.runtime.Mes
           platformContents: mergedContents,
         }
 
-        for (let i = 0; i < dslPlatformIds.length; i += PREPARE_SYNC_BATCH) {
-          const batchIds = dslPlatformIds.slice(i, i + PREPARE_SYNC_BATCH)
+        for (let i = 0; i < dslPlatformIds.length; i += concurrency) {
+          const batchIds = dslPlatformIds.slice(i, i + concurrency)
           try {
             const batchContents = await preparePlatformContents(processedArticle, batchIds)
             Object.assign(mergedContents, batchContents)
@@ -423,7 +424,7 @@ async function handleMessage(message: MessageAction, sender?: chrome.runtime.Mes
             logger.warn('preparePlatformContents batch failed:', error)
           }
 
-          await syncToMultiplePlatforms(batchIds, processedArticle, syncCallbacks, source)
+          await syncToMultiplePlatforms(batchIds, processedArticle, syncCallbacks, source, concurrency)
         }
       }
 
