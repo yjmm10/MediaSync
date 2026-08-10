@@ -9,7 +9,7 @@ const logger = createLogger('SyncConcurrency')
 
 export const SYNC_PLATFORM_CONCURRENCY_KEY = 'syncPlatformConcurrency'
 
-export const DEFAULT_SYNC_PLATFORM_CONCURRENCY = 2
+export const DEFAULT_SYNC_PLATFORM_CONCURRENCY = 3
 export const MIN_SYNC_PLATFORM_CONCURRENCY = 1
 export const MAX_SYNC_PLATFORM_CONCURRENCY = 10
 

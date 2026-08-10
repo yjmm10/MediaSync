@@ -1,12 +1,18 @@
 name: Release
 
 # 推送 v* 标签时：
-# 1. 构建扩展并分别打包 Chrome/Edge / Firefox → zip / xpi / crx → GitHub Release
-# 2. 若配置了 AMO JWT Secrets，自动向 Firefox AMO 提交 listed 新版本
-# 3. 构建 @mediasync/mcp-server、@mediasync/cli 并发布到 npm（需 NPM_TOKEN）
+# 1. 构建扩展并打包 Chrome/Edge / Firefox → zip / xpi / crx
+# 2. 若配置了对应 Secrets：先提交 Firefox AMO + Edge Add-ons（失败则不建 Release，tag 保留）
+# 3. 商店步骤成功（或均未配置而 skip）后 → 创建 GitHub Release
+# 4. 构建 @mediasync/mcp-server、@mediasync/cli 并发布到 npm（需 NPM_TOKEN；不依赖商店）
+#
+# 失败重试：tag 已存在且无 Release 时，用 Actions → Release → Run workflow，
+# 填写 version（如 3.3.0），将 checkout 该 tag 并重跑商店提交 + Release。
 #
 # GitHub → Settings → Secrets and variables → Actions 需配置（均不入库）：
 #   AMO_JWT_ISSUER / AMO_JWT_SECRET — https://addons.mozilla.org/developers/addon/api/key/
+#   EDGE_CLIENT_ID / EDGE_API_KEY — Partner Center → Publish API (v1.1)
+#   EDGE_PRODUCT_ID — 可选；默认脚本内 MediaSync Product ID
 #   EXTENSION_CRX_PRIVATE_KEY — 可选，PEM；缺失则跳过 .crx
 #   NPM_TOKEN — 可选，npm 发布
 on:
@@ -15,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '版本号（无需 v 前缀，如 2.1.0）。留空则读取扩展 manifest 的 version。'
+        description: '版本号（无需 v 前缀，如 2.1.0）。重试已有 tag 时必填，将 checkout v{version}。'
         required: false
 
 permissions:
@@ -25,9 +31,13 @@ jobs:
   # ── 构建扩展（多格式：zip / xpi / crx）──
   build-extension:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.version != '' && format('v{0}', github.event.inputs.version) || github.ref }}
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -56,11 +66,43 @@ jobs:
         env:
           EXTENSION_CRX_PRIVATE_KEY: ${{ secrets.EXTENSION_CRX_PRIVATE_KEY }}
 
+      - name: Upload extension artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: extension-packages
+          path: |
+            mediasync-*-chrome.zip
+            mediasync-*-edge.zip
+            mediasync-*-firefox.zip
+            mediasync-*-firefox.xpi
+            mediasync-*-chrome.crx
+          if-no-files-found: warn
+
+  # ── 商店提交（成功后才允许 GitHub Release）──
+  publish-stores:
+    runs-on: ubuntu-latest
+    needs: build-extension
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.version != '' && format('v{0}', github.event.inputs.version) || github.ref }}
+
+      - name: Download extension artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: extension-packages
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
       - name: Submit Firefox package to AMO (listed)
         env:
           AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
           AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
-          VERSION: ${{ steps.ver.outputs.version }}
+          VERSION: ${{ needs.build-extension.outputs.version }}
         run: |
           set -euo pipefail
           if [ -z "${AMO_JWT_ISSUER:-}" ] || [ -z "${AMO_JWT_SECRET:-}" ]; then
@@ -85,17 +127,25 @@ jobs:
             --approval-timeout 0
           echo "AMO submission finished (review may still be pending on AMO)"
 
-      - name: Upload extension artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: extension-packages
-          path: |
-            mediasync-*-chrome.zip
-            mediasync-*-edge.zip
-            mediasync-*-firefox.zip
-            mediasync-*-firefox.xpi
-            mediasync-*-chrome.crx
-          if-no-files-found: warn
+      - name: Submit Edge package to Add-ons (upload + publish)
+        env:
+          EDGE_CLIENT_ID: ${{ secrets.EDGE_CLIENT_ID }}
+          EDGE_API_KEY: ${{ secrets.EDGE_API_KEY }}
+          EDGE_PRODUCT_ID: ${{ secrets.EDGE_PRODUCT_ID }}
+          VERSION: ${{ needs.build-extension.outputs.version }}
+        run: |
+          set -euo pipefail
+          ZIP="mediasync-${VERSION}-edge.zip"
+          if [ ! -f "$ZIP" ]; then
+            # 未配置 Edge 凭证时脚本会 skip；若已配置则必须有 zip
+            if [ -n "${EDGE_CLIENT_ID:-}" ] && [ -n "${EDGE_API_KEY:-}" ]; then
+              echo "::error::missing $ZIP"
+              exit 1
+            fi
+            echo "::warning::missing $ZIP and Edge secrets unset — skip"
+            exit 0
+          fi
+          node scripts/publish-edge.mjs --zip "$ZIP" --version "$VERSION"
 
   # ── 发布 npm 包（mcp-server、cli）──
   publish-npm:
@@ -104,6 +154,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.version != '' && format('v{0}', github.event.inputs.version) || github.ref }}
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -137,13 +189,15 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
-  # ── 创建 GitHub Release ──
+  # ── 创建 GitHub Release（仅商店 job 成功后）──
   release:
     runs-on: ubuntu-latest
-    needs: build-extension
+    needs: [build-extension, publish-stores]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.version != '' && format('v{0}', github.event.inputs.version) || github.ref }}
 
       - name: Read version
         id: ver
@@ -180,7 +234,8 @@ jobs:
             echo "- \`mediasync-${VERSION}-chrome.crx\` — Chromium CRX（需 Release 签名密钥；缺失则本附件可能不存在）"
             echo "- \`mediasync-${VERSION}-firefox.zip\` / \`mediasync-${VERSION}-firefox.xpi\` — Firefox AMO（含 \`scripts\` 回退与 \`gecko\` 声明；xpi 与 zip 同内容）"
             echo
-            echo "若已配置 \`AMO_JWT_*\` Secrets，本 Release 构建时会自动向 AMO 提交 listed 新版本（仍须等待 Mozilla 审核）。"
+            echo "若已配置 \`AMO_JWT_*\` / \`EDGE_*\` Secrets，本流水线会在创建 Release 前自动向 AMO / Edge Add-ons 提交新版本（仍须等待商店审核）。"
+            echo "商店提交失败时不会创建本 Release（tag 保留，可用 workflow_dispatch 重试）。"
           } > release-notes-full.md
           mv release-notes-full.md release-notes.md
           echo "----- release notes -----"

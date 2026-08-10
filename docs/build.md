@@ -133,7 +133,36 @@ $env:NODE_OPTIONS='--max-old-space-size=8192'; yarn build:core
 
 ---
 
-## 六、相关文档与命令
+## 六、打 tag 发版与商店自动提交
+
+推送 `v*` tag（或 Actions 手动 Run `Release`）触发 [`.github/workflows/release.yml`](../.github/workflows/release.yml)：
+
+1. 构建并打包 `chrome` / `edge` / `firefox` 产物  
+2. **先**向已配置的商店提交（Firefox AMO、Edge Add-ons）；未配置对应 Secrets 则跳过  
+3. 商店步骤成功后才创建 **GitHub Release**  
+4. npm（`mcp-server` / `cli`）与商店解耦，只依赖构建成功  
+
+商店提交失败时：**保留 tag、不创建 Release**。补救：Actions → Release → Run workflow，填写与 tag 一致的 `version`（如 `3.3.0`），将 checkout `v{version}` 并重跑提交 + Release。
+
+| Secret / 变量 | 用途 |
+|---------------|------|
+| `AMO_JWT_ISSUER` / `AMO_JWT_SECRET` | Firefox AMO listed 提交 |
+| `EDGE_CLIENT_ID` / `EDGE_API_KEY` | Edge Add-ons Publish API v1.1 |
+| `EDGE_PRODUCT_ID` | 可选；默认脚本内 MediaSync Product ID |
+| `EXTENSION_CRX_PRIVATE_KEY` | 可选，生成 `.crx` |
+| `NPM_TOKEN` | 可选，发布 npm 包 |
+
+本地可单独试 Edge 上传（需已 pack 出 zip，且环境变量已设）：
+
+```bash
+node scripts/publish-edge.mjs --zip mediasync-3.3.0-edge.zip --version 3.3.0
+```
+
+Edge 发布备注取自 `CHANGELOG.md` 中对应 `## v{version}` 节。
+
+---
+
+## 七、相关文档与命令
 
 | 资源 | 说明 |
 |------|------|
@@ -141,3 +170,4 @@ $env:NODE_OPTIONS='--max-old-space-size=8192'; yarn build:core
 | [`.claude/commands/build.md`](../.claude/commands/build.md) | Claude Code `/build` |
 | [`docs/versioning.md`](./versioning.md) | 版本与发版门槛 |
 | [`packages/extension/scripts/pack-zip.mjs`](../packages/extension/scripts/pack-zip.mjs) | 商店 zip / xpi 打包 |
+| [`scripts/publish-edge.mjs`](../scripts/publish-edge.mjs) | Edge Add-ons API 上传 + Publish |

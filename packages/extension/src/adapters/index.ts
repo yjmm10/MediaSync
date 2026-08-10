@@ -702,7 +702,7 @@ export function isSyncing(): boolean {
 }
 
 /**
- * 同步文章到多个平台（并行，并发数来自设置，默认 2，支持取消）
+ * 同步文章到多个平台（并行，并发数来自设置，默认 3，支持取消）
  */
 export async function syncToMultiplePlatforms(
   platformIds: string[],
