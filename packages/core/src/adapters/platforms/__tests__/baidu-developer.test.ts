@@ -3,8 +3,29 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import {
   authFromBaiduDevUser,
+  extractBaiduDevCsrfToken,
   markdownToBaiduDeveloperHtml,
 } from '../baidu-developer'
+
+describe('extractBaiduDevCsrfToken', () => {
+  it('keeps ct-id style token', () => {
+    expect(extractBaiduDevCsrfToken('7adcfb26a9aca8359d1785d5d0459de1')).toBe(
+      '7adcfb26a9aca8359d1785d5d0459de1',
+    )
+  })
+
+  it('takes hash after pipe from bce-user-info', () => {
+    expect(
+      extractBaiduDevCsrfToken('2026-08-09T06:33:52Z|7adcfb26a9aca8359d1785d5d0459de1'),
+    ).toBe('7adcfb26a9aca8359d1785d5d0459de1')
+  })
+
+  it('strips surrounding quotes', () => {
+    expect(
+      extractBaiduDevCsrfToken('"2026-08-09T06:33:52Z|7adcfb26a9aca8359d1785d5d0459de1"'),
+    ).toBe('7adcfb26a9aca8359d1785d5d0459de1')
+  })
+})
 
 describe('authFromBaiduDevUser', () => {
   it('parses successful user/current', () => {

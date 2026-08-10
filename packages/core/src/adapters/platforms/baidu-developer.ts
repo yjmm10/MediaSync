@@ -3,10 +3,9 @@
  * https://developer.baidu.com/article/create.html
  *
  * 仅保存草稿；正文为原生 Markdown（mdContent）+ 简易 HTML（htmlContent）。
- * 鉴权：GET /api/bce_developer/user/current
- * （本地浏览器验证：credentials:include 才有 result；omit 仅 success 无 result）
- * 顺序：SW+安全 Cookie DNR → 已开标签 → pageFetchJson(CREATE_URL) 自动开页。
- * CSRF：优先 cookie bce-user-info，回退 bce-user-info-ct-id → header csrftoken
+ * 鉴权：GET /api/bce_developer/user/current（对齐浏览器同源请求）
+ * 顺序：SW+Cookie/DNR → 已开标签 → pageFetchJson(CREATE_URL) 可开页；结束后 releaseEphemeralTabs。
+ * CSRF：优先 bce-user-info-ct-id；其次 bce-user-info 的 `|` 后半段；鉴权失败则不带 csrf 重试。
  * 图片：POST /api/bce_developer/upload/image（FormData 字段 name）；外链与本地均支持。
  * Mermaid 不支持（原样保留代码块）；公式行内/块级均使用 $$...$$。
  */
@@ -47,8 +46,10 @@ const BAIDU_COM_SESSION_NAMES = new Set([
   'STOKEN',
 ])
 const SESSION_COOKIE = 'bce-session'
-const CSRF_COOKIE = 'bce-user-info'
-const CSRF_COOKIE_FALLBACK = 'bce-user-info-ct-id'
+/** 正确的 csrf cookie（与千帆一致） */
+const CSRF_COOKIE = 'bce-user-info-ct-id'
+/** 会话信息 cookie：值形如 `时间|hash`，hash 可作 csrf 回退 */
+const USER_INFO_COOKIE = 'bce-user-info'
 const SKIP_IMAGE_HOSTS = ['bce.bdstatic.com']
 const PAGE_UPLOAD_INLINE_MAX_BYTES = 200 * 1024
 
@@ -87,6 +88,20 @@ interface BaiduDevUploadResult {
 
 function stripCookieQuotes(value: string): string {
   return value.replace(/^["'](.*)["']$/, '$1')
+}
+
+/**
+ * 规范化 csrf：ct-id 原样；bce-user-info 取 `|` 后半段（勿把整段 timestamp|hash 当 csrftoken）。
+ */
+export function extractBaiduDevCsrfToken(raw: string): string {
+  const v = stripCookieQuotes(raw).trim()
+  if (!v) return ''
+  const pipe = v.lastIndexOf('|')
+  if (pipe >= 0 && pipe < v.length - 1) {
+    const tail = v.slice(pipe + 1).trim()
+    if (tail) return tail
+  }
+  return v
 }
 
 function escapeHtml(s: string): string {
@@ -350,21 +365,24 @@ export class BaiduDeveloperAdapter extends PipelineAdapter {
       cookieHeader.includes(`${SESSION_COOKIE}=`) ||
       cookieHeader.includes('bce-passport-stoken=') ||
       cookieHeader.includes(`${CSRF_COOKIE}=`) ||
-      cookieHeader.includes(`${CSRF_COOKIE_FALLBACK}=`) ||
-      cookieHeader.includes('loginUserId=') ||
-      cookieHeader.includes('bce-user-info=')
+      cookieHeader.includes(`${USER_INFO_COOKIE}=`) ||
+      cookieHeader.includes('loginUserId=')
     )
   }
 
   /**
    * 动态注入 Origin/Referer；Cookie 注入失败则降级为仅 Origin/Referer。
    * （Chromium 可能禁止 DNR 改 Cookie；本地验证成功依赖页面 credentials:include）
+   * @param referer 默认发文页 CREATE_URL
    */
-  private async withDeveloperSession<T>(fn: () => Promise<T>): Promise<T> {
+  private async withDeveloperSession<T>(
+    fn: () => Promise<T>,
+    referer: string = CREATE_URL,
+  ): Promise<T> {
     const cookieHeader = await this.collectCookieHeader()
     const baseHeaders: Record<string, string> = {
       Origin: BASE,
-      Referer: CREATE_URL,
+      Referer: referer,
     }
     const withCookie: Record<string, string> = { ...baseHeaders }
     if (cookieHeader) withCookie.Cookie = cookieHeader
@@ -400,38 +418,39 @@ export class BaiduDeveloperAdapter extends PipelineAdapter {
 
   private async getCsrfToken(): Promise<string> {
     const cookieHeader = await this.collectCookieHeader()
-    const names = [CSRF_COOKIE, CSRF_COOKIE_FALLBACK]
-    if (cookieHeader) {
-      for (const name of names) {
-        const re = new RegExp(`(?:^|;\\s*)${name}=([^;]*)`)
-        const m = cookieHeader.match(re)
-        if (m?.[1]) {
-          let raw = m[1]
-          try {
-            raw = decodeURIComponent(raw)
-          } catch {
-            // keep raw
-          }
-          const token = stripCookieQuotes(raw)
-          if (token) return token
-        }
+    const names = [CSRF_COOKIE, USER_INFO_COOKIE]
+    const readFromHeader = (name: string): string => {
+      if (!cookieHeader) return ''
+      const re = new RegExp(`(?:^|;\\s*)${name}=([^;]*)`)
+      const m = cookieHeader.match(re)
+      if (!m?.[1]) return ''
+      let raw = m[1]
+      try {
+        raw = decodeURIComponent(raw)
+      } catch {
+        // keep raw
       }
+      return extractBaiduDevCsrfToken(raw)
+    }
+
+    for (const name of names) {
+      const token = readFromHeader(name)
+      if (token) return token
     }
 
     if (this.runtime.getCookie) {
       for (const name of names) {
         for (const domain of COOKIE_DOMAINS) {
           const raw = await this.runtime.getCookie(domain, name)
-          if (raw) {
-            let v = raw
-            try {
-              v = decodeURIComponent(v)
-            } catch {
-              // keep
-            }
-            const token = stripCookieQuotes(v)
-            if (token) return token
+          if (!raw) continue
+          let v = raw
+          try {
+            v = decodeURIComponent(v)
+          } catch {
+            // keep
           }
+          const token = extractBaiduDevCsrfToken(v)
+          if (token) return token
         }
       }
     }
@@ -439,9 +458,11 @@ export class BaiduDeveloperAdapter extends PipelineAdapter {
     throw new Error('请先登录百度开发者中心')
   }
 
-  private async fetchUser(): Promise<BaiduDevUser | null> {
-    const csrf = await this.getCsrfToken().catch(() => '')
-    const headers: Record<string, string> = { Accept: 'application/json' }
+  /** 单次 user/current；token 空则不带 csrftoken（对齐浏览器 curl） */
+  private async fetchUserOnce(csrf: string): Promise<BaiduDevApiResponse<BaiduDevUser>> {
+    const headers: Record<string, string> = {
+      Accept: 'application/json, text/plain, */*',
+    }
     if (csrf) headers.csrftoken = csrf
 
     const response = await this.runtime.fetch(USER_URL, {
@@ -456,8 +477,33 @@ export class BaiduDeveloperAdapter extends PipelineAdapter {
     } catch {
       throw new Error(`响应不是有效 JSON: ${text.substring(0, 100)}`)
     }
+    return data
+  }
+
+  private async fetchUser(): Promise<BaiduDevUser | null> {
+    const csrf = await this.getCsrfToken().catch(() => '')
+
+    if (csrf) {
+      try {
+        const data = await this.fetchUserOnce(csrf)
+        if (data.success && data.result?.id) {
+          return data.result
+        }
+        logger.info(
+          'user/current with csrf no usable result, retry without csrf:',
+          this.extractError(data) || `success=${data.success}`,
+        )
+      } catch (error) {
+        logger.info('user/current with csrf failed, retry without:', (error as Error).message)
+      }
+    }
+
+    const data = await this.fetchUserOnce('')
     if (!data.success) {
       throw new Error(this.extractError(data) || '请求失败')
+    }
+    if (!data.result?.id) {
+      logger.info('user/current without csrf: success but missing result.id')
     }
     return data.result ?? null
   }
@@ -482,18 +528,29 @@ export class BaiduDeveloperAdapter extends PipelineAdapter {
       const pageResult = await this.runtime.tabs.executeScript(
         tabId,
         async (url: string, token: string) => {
-          try {
+          const tryFetch = async (csrfToken: string) => {
             const headers: Record<string, string> = {
-              Accept: 'application/json',
+              Accept: 'application/json, text/plain, */*',
             }
-            if (token) headers.csrftoken = token
+            if (csrfToken) headers.csrftoken = csrfToken
             const res = await fetch(url, {
               method: 'GET',
               credentials: 'include',
               headers,
             })
-            const text = await res.text()
-            return { ok: res.ok, status: res.status, text }
+            return { ok: res.ok, status: res.status, text: await res.text() }
+          }
+          try {
+            if (token) {
+              const first = await tryFetch(token)
+              try {
+                const parsed = JSON.parse(first.text) as { success?: boolean; result?: { id?: number } }
+                if (parsed?.success && parsed?.result?.id) return first
+              } catch {
+                // fall through retry
+              }
+            }
+            return await tryFetch('')
           } catch (error) {
             return {
               ok: false,
@@ -553,43 +610,55 @@ export class BaiduDeveloperAdapter extends PipelineAdapter {
       const cookieHeader = await this.collectCookieHeader()
       const hasSession = this.hasLoginCookies(cookieHeader)
 
-      // ① SW + 安全 Cookie DNR（失败降级 Origin/Referer）
+      // ① SW + Cookie/DNR
       const fromSw = await this.withDeveloperSession(async () => {
         try {
           return await this.fetchUser()
         } catch (error) {
-          logger.debug('user/current via SW failed:', error)
+          logger.info('user/current via SW failed:', (error as Error).message)
           return null
         }
       })
       const authSw = this.authFromUser(fromSw)
-      if (authSw) return authSw
+      if (authSw) {
+        logger.info('checkAuth ok via sw-api')
+        return { ...authSw, detectMethod: 'sw-api' }
+      }
 
-      // ② 已打开开发者中心标签（页面 credentials:include，与本地浏览器验证一致）
+      // ② 已打开开发者中心标签
       try {
         const pageUser = await this.fetchUserViaExistingTab()
         const fromPage = this.authFromUser(pageUser)
-        if (fromPage) return fromPage
+        if (fromPage) {
+          logger.info('checkAuth ok via existing-tab')
+          return { ...fromPage, detectMethod: 'existing-tab' }
+        }
       } catch (error) {
         logger.debug('existing-tab login probe failed:', error)
       }
 
-      // ③ 自动开 create 页再探测（无 Chrome 标签时的回退）
+      // ③ 自动开 create 页再探测
       try {
         const csrf = await this.getCsrfToken().catch(() => '')
-        const headers: Record<string, string> = { Accept: 'application/json' }
+        const headers: Record<string, string> = {
+          Accept: 'application/json, text/plain, */*',
+        }
         if (csrf) headers.csrftoken = csrf
         const data = await this.pageFetchJson<BaiduDevApiResponse<BaiduDevUser>>(
           PAGE_URL_PATTERN,
           CREATE_URL,
           USER_URL,
-          { method: 'GET', headers }
+          { method: 'GET', headers },
         )
         const fromAuto = this.authFromUser(data?.result)
-        if (fromAuto) return fromAuto
+        if (fromAuto) {
+          logger.info('checkAuth ok via page-tab')
+          return { ...fromAuto, detectMethod: 'page-tab' }
+        }
         if (data && data.success === false) {
           return {
             isAuthenticated: false,
+            detectMethod: 'page-tab',
             error: this.extractError(data) || '登录态无效',
           }
         }
@@ -604,22 +673,29 @@ export class BaiduDeveloperAdapter extends PipelineAdapter {
         if (hasTab) {
           return {
             isAuthenticated: false,
+            detectMethod: 'none',
             error: '会话 Cookie 存在但社区未识别，请刷新百度开发者中心页后重新检测',
           }
         }
         return {
           isAuthenticated: false,
+          detectMethod: 'none',
           error: `会话 Cookie 存在但未识别；请确认已登录 ${CREATE_URL} 后重试`,
         }
       }
 
       return {
         isAuthenticated: false,
+        detectMethod: 'none',
         error: '未登录百度开发者中心（未找到会话 Cookie）',
       }
     } catch (error) {
       logger.debug('checkAuth failed:', error)
-      return { isAuthenticated: false, error: (error as Error).message }
+      return {
+        isAuthenticated: false,
+        detectMethod: 'none',
+        error: (error as Error).message,
+      }
     }
   }
 
