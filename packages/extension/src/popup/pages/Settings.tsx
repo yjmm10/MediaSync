@@ -403,7 +403,7 @@ export function SettingsPage() {
               <div className="min-w-0">
                 <p className="text-sm font-medium">开标签平台登录态自动检测</p>
                 <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
-                  仅列出仍需开标签做登录检测的平台（已改 SW 检测的不会出现）。勾选后全量/TTL 刷新可能新建检测标签；未勾选则 TTL 内沿用上次登录态，过期需手动重检。默认全不选。与上方「实时检测文章」无关。
+                  仅列出仍需开标签做登录检测的平台（已改 SW 检测的不会出现）。勾选后全量/TTL 刷新可能新建检测标签；未勾选则 TTL 内沿用上次登录态，过期需手动重检。默认勾选火山引擎便于验证。与上方「实时检测文章」无关。
                 </p>
               </div>
               {tabAuthOptions.length === 0 ? (

@@ -22,11 +22,11 @@
 
 | 平台 ID | 名称 | 说明 |
 |---------|------|------|
-| `volcengine` | 火山引擎 | 回退至 `9a908c6`：SW `user/get` → `pageFetchJson`；在开标签列表 |
-| `baidu-developer` | 百度开发者中心 | 回退至 `9a908c6`：SW → 已开标签 → `pageFetchJson(CREATE)`；在开标签列表 |
-| ~~`qianfan`~~ | 百度千帆 | 回退至 `9a908c6`：SW + 已开标签，**不在**开标签列表 |
-| ~~`tencentcloud`~~ | 腾讯云开发者社区 | 最新 SW `user/session`，鉴权不自动开页（保留） |
-| ~~`modelscope`~~ | 魔搭研习社 | 最新 SW `login/info`，鉴权不自动开页（保留） |
+| `volcengine` | 火山引擎 | 已还原：SW `user/get` → `pageFetchJson` 可开页；在开标签列表 |
+| `baidu-developer` | 百度开发者中心 | 已还原：SW → 已开标签 → `pageFetchJson(CREATE)`；在开标签列表 |
+| `qianfan` | 百度千帆 | 升至同档：SW → 已开标签 → `pageFetchJson(创作页)`；在开标签列表 |
+| ~~`tencentcloud`~~ | 腾讯云开发者社区 | 仍 SW `user/session`，鉴权不自动开页 |
+| ~~`modelscope`~~ | 魔搭研习社 | 仍 SW `login/info`，鉴权不自动开页 |
 
 同类风险（同样会开页，建议一并纳入白名单）：
 
@@ -39,9 +39,8 @@
 ### 现状代码
 
 - 扩展侧开标签列表（`tab-auth-platforms.ts`）含：
-  - `meipian` / `xiaohongshu` / `qiehao` / `volcengine` / `baidu-developer` / `aliyun-developer` / `v2ex`
-  - 千帆 / 腾讯云 / 魔搭不在列表
-- 上述开标签平台：**全量检查（含 forceRefresh）默认不自动 `checkAuth`**（未勾选自动检测时）；仅手动「重新检测」或勾选后真检。
+  - `meipian` / `xiaohongshu` / `qiehao` / `volcengine` / `baidu-developer` / `qianfan` / `aliyun-developer` / `v2ex`（腾讯云/魔搭仍不在列表）
+- 上述平台：**全量检查（含 forceRefresh）默认不自动 `checkAuth`**（未勾选自动检测时）；仅手动「重新检测」或勾选后真检。
 - 临时鉴权标签经 `runtime.tabs.addToAuthGroup` 归入标题为「鉴权」的标签组；`releaseEphemeralTabs` 只关 ephemeral。
 
 ### 目标行为（需修正）
