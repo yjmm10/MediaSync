@@ -12,7 +12,7 @@
  *   - submit 外层由管道自动包一次（getHeaderRules 返回 HEADER_RULES，覆盖 getCsrfToken + create draft）
  */
 import { PipelineAdapter, type PublishContext } from '../pipeline'
-import { normalizeBlockquoteLineBreaks } from '../../lib/markdown-blockquote'
+import { normalizeBlockquoteParagraphBreaks } from '../../lib/markdown-blockquote'
 import type { AuthResult, SyncResult, PlatformMeta, HeaderRule } from '../../types'
 import type { ImageProcessOptions, ImageUploadResult } from '../code-adapter'
 import { SwApiAuthStrategy } from '../auth-strategy'
@@ -167,15 +167,14 @@ export class JuejinAdapter extends PipelineAdapter {
 
   // ============ 管道钩子 ============
 
-  // authorize / normalizeContent / resolveReferences 用基类默认：
+  // authorize / resolveReferences 用基类默认；normalizeContent 做掘金引用空行规整
   // - authorize：CompositeAuthStrategy 级联 authStrategies（SwApiAuthStrategy）
-  // - normalizeContent：从 platformContents[juejin] 取 markdown
   // - resolveReferences：空（P1 不拉远程分类/标签列表）
 
-  /** 2. 内容规整：引用块内非列表行加 \ 强制换行（掘金渲染需要） */
+  /** 2. 内容规整：引用内用空行分隔段落/列表块（不加 \） */
   protected async normalizeContent(ctx: PublishContext): Promise<void> {
     await super.normalizeContent(ctx)
-    ctx.content.markdown = normalizeBlockquoteLineBreaks(ctx.content.markdown)
+    ctx.content.markdown = normalizeBlockquoteParagraphBreaks(ctx.content.markdown || '')
   }
 
   /**
