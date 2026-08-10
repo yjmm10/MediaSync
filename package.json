@@ -2,7 +2,7 @@
   "name": "mediasync",
   "version": "2.0.0",
   "private": true,
-  "description": "微信公众号同步助手 - 多平台内容分发工具",
+  "description": "同步派（MediaSync）- 多平台内容分发工具",
   "workspaces": [
     "packages/*"
   ],

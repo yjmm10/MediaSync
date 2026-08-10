@@ -245,14 +245,6 @@ mediasync extract -o article.md
 
 然后直接说"把这篇文章同步到掘金和知乎"即可。
 
-### OpenClaw 集成
-
-通过 [ClawHub](https://clawhub.ai/lljxx1/mediasync) 技能市场一键安装：
-
-```bash
-clawhub install lljxx1/mediasync
-```
-
 详细文档见 [packages/cli/README.md](packages/cli/README.md)
 
 ## Claude Code / Claude Desktop 集成 (Anthropic MCP)
@@ -608,9 +600,7 @@ pnpm rebuild:extension
 
 ## Author
 
-**lusca** · 仓库作者 / 维护者 · [GitHub](https://github.com/yjmm10)
-
-**fun** · 上游原作者 · [GitHub](https://github.com/lljxx1) · [主页](https://fun0.netlify.app/about/)
+**lucas** · 仓库作者 / 维护者 · [GitHub](https://github.com/yjmm10)
 
 ## License
 

@@ -958,7 +958,7 @@ function showLoading(): { remove: () => void } {
   `
   overlay.innerHTML = `
     <div style="background:white;padding:20px 32px;border-radius:8px;box-shadow:0 4px 12px rgba(0,0,0,0.15);display:flex;align-items:center;gap:12px;">
-      <div style="width:20px;height:20px;border:3px solid #e5e5e5;border-top-color:#07c160;border-radius:50%;animation:wcs-spin 0.8s linear infinite;"></div>
+      <div style="width:20px;height:20px;border:3px solid #e5e5e5;border-top-color:#16a34a;border-radius:50%;animation:wcs-spin 0.8s linear infinite;"></div>
       <span style="font-size:14px;color:#333;">正在提取文章内容...</span>
     </div>
     <style>@keyframes wcs-spin { to { transform: rotate(360deg); } }</style>

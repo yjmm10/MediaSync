@@ -30,7 +30,10 @@
     "type": "git",
     "url": "https://github.com/yjmm10/MediaSync"
   },
-  "author": "fun",
+  "author": {
+    "name": "lucas",
+    "url": "https://github.com/yjmm10"
+  },
   "license": "MIT",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.0.0",

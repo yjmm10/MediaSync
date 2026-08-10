@@ -2,10 +2,14 @@
  * 统一的悬浮同步按钮 (FAB)
  */
 
+/** 主题主色（对齐 docs/ui-style-guide.md --primary / --primary-strong） */
+const PRIMARY = '#16a34a'
+const PRIMARY_STRONG = '#15803d'
+
 const PULSE_KEYFRAMES = `
   @keyframes wcs-pulse {
-    0%, 100% { box-shadow: 0 4px 12px rgba(7,193,96,0.35); }
-    50% { box-shadow: 0 4px 20px rgba(7,193,96,0.6), 0 0 0 8px rgba(7,193,96,0.1); }
+    0%, 100% { box-shadow: 0 4px 12px rgba(22,163,74,0.35); }
+    50% { box-shadow: 0 4px 20px rgba(22,163,74,0.6), 0 0 0 8px rgba(22,163,74,0.1); }
   }
 `
 
@@ -28,29 +32,27 @@ export function createSyncFab(options: FabOptions): HTMLElement {
     position: fixed !important;
     right: 24px !important;
     bottom: ${bottom} !important;
+    width: 40px !important;
     height: 40px !important;
-    padding: 0 16px !important;
+    padding: 0 !important;
     border-radius: 20px !important;
-    background: linear-gradient(135deg, #07c160 0%, #06ad56 100%) !important;
-    box-shadow: 0 4px 12px rgba(7, 193, 96, 0.35) !important;
+    background: linear-gradient(135deg, ${PRIMARY} 0%, ${PRIMARY_STRONG} 100%) !important;
+    box-shadow: 0 4px 12px rgba(22, 163, 74, 0.35) !important;
     cursor: pointer !important;
     z-index: 2147483646 !important;
     display: flex !important;
     align-items: center !important;
-    gap: 6px !important;
+    justify-content: center !important;
     transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.25s !important;
     user-select: none !important;
     color: white !important;
-    font-size: 14px !important;
-    font-weight: 500 !important;
+    font-size: 16px !important;
+    font-weight: 600 !important;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
     border: none !important;
   `
   btn.innerHTML = `
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="white">
-      <path d="M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z"/>
-    </svg>
-    <span style="color:white;font-size:14px;font-weight:500;">同步</span>
+    <span style="color:white;font-size:16px;font-weight:600;line-height:1;letter-spacing:0;">M</span>
   `
 
   // pulse 动画样式
@@ -82,12 +84,12 @@ export function createSyncFab(options: FabOptions): HTMLElement {
 
   btn.addEventListener('mouseenter', () => {
     btn.style.transform = 'scale(1.05)'
-    btn.style.boxShadow = '0 6px 20px rgba(7, 193, 96, 0.45)'
+    btn.style.boxShadow = '0 6px 20px rgba(22, 163, 74, 0.45)'
     tooltip.style.opacity = '1'
   })
   btn.addEventListener('mouseleave', () => {
     btn.style.transform = 'scale(1)'
-    btn.style.boxShadow = '0 4px 12px rgba(7, 193, 96, 0.35)'
+    btn.style.boxShadow = '0 4px 12px rgba(22, 163, 74, 0.35)'
     tooltip.style.opacity = '0'
   })
   btn.addEventListener('click', onClick)

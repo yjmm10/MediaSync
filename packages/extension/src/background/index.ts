@@ -1145,7 +1145,7 @@ async function handleMessage(message: MessageAction, sender?: chrome.runtime.Mes
 function createContextMenu() {
   chrome.contextMenus.create({
     id: 'mediasync-open-editor',
-    title: '同步助手 - 提取并编辑文章',
+    title: '同步派 - 提取并编辑文章',
     contexts: ['page', 'selection'],
   })
 }

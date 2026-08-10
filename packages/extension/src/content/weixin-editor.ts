@@ -24,12 +24,8 @@ function injectSyncPanel() {
 
   const fab = document.createElement('button')
   fab.id = 'mediasync-editor-fab'
-  fab.title = '同步助手'
-  fab.innerHTML = `
-    <svg viewBox="0 0 24 24" width="24" height="24" fill="white">
-      <path d="M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z"/>
-    </svg>
-  `
+  fab.title = '同步派'
+  fab.textContent = 'M'
   fab.style.cssText = `
     position: fixed;
     right: 20px;
@@ -38,23 +34,26 @@ function injectSyncPanel() {
     width: 48px;
     height: 48px;
     border-radius: 50%;
-    background: linear-gradient(135deg, #07c160 0%, #06ad56 100%);
+    background: linear-gradient(135deg, #16a34a 0%, #15803d 100%);
     border: none;
     cursor: pointer;
     display: flex;
     align-items: center;
     justify-content: center;
-    box-shadow: 0 4px 12px rgba(7, 193, 96, 0.4);
+    box-shadow: 0 4px 12px rgba(22, 163, 74, 0.4);
     transition: all 0.2s;
+    color: white;
+    font-size: 18px;
+    font-weight: 600;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   `
   fab.addEventListener('mouseenter', () => {
     fab.style.transform = 'scale(1.05)'
-    fab.style.boxShadow = '0 6px 16px rgba(7, 193, 96, 0.5)'
+    fab.style.boxShadow = '0 6px 16px rgba(22, 163, 74, 0.5)'
   })
   fab.addEventListener('mouseleave', () => {
     fab.style.transform = 'scale(1)'
-    fab.style.boxShadow = '0 4px 12px rgba(7, 193, 96, 0.4)'
+    fab.style.boxShadow = '0 4px 12px rgba(22, 163, 74, 0.4)'
   })
 
   fab.addEventListener('click', () => openSyncDialog())
@@ -85,7 +84,7 @@ async function openSyncDialog() {
     display: flex; align-items: center; gap: 12px;
   `
   loadingEl.innerHTML = `
-    <div style="width:20px;height:20px;border:3px solid #e5e5e5;border-top-color:#07c160;border-radius:50%;animation:wcs-spin 0.8s linear infinite;"></div>
+    <div style="width:20px;height:20px;border:3px solid #e5e5e5;border-top-color:#16a34a;border-radius:50%;animation:wcs-spin 0.8s linear infinite;"></div>
     <span style="font-size:14px;color:#333;">正在提取文章...</span>
     <style>@keyframes wcs-spin { to { transform: rotate(360deg); } }</style>
   `

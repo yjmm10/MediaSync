@@ -33,7 +33,7 @@ const LINKS = [
   {
     href: 'https://github.com/yjmm10',
     label: '作者',
-    desc: 'lusca',
+    desc: 'lucas',
     icon: Heart,
     iconClass: 'text-red-500',
   },
