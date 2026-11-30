@@ -37,5 +37,6 @@
     "github": "https://github.com/yjmm10/MediaSync",
     "download": "https://github.com/yjmm10/MediaSync/releases"
   },
-  "launched": "2021-05"
+  "launched": "2021-05",
+  "image": "https://yjmm10.github.io/MediaSync/assets/cover.png"
 }
